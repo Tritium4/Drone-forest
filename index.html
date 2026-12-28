@@ -1,0 +1,281 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Drone-forest</title>
+<meta name="claude:search" content="A minimal first-person arcade game. The player flies a drone through a dark neon forest, strafing left and right to dodge glowing trees while the view tilts and wobbles. Endless runner / dodge game with a distance score, played by touch or arrow keys.">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#04110f">
+<style>
+:root{color-scheme:dark}
+*{box-sizing:border-box}
+html,body{height:100%;margin:0;overflow:hidden;background:#04110f;color:#d9fff3;
+  font:500 17px/1.4 ui-rounded,"SF Pro Rounded",system-ui,sans-serif;
+  touch-action:none;user-select:none;-webkit-user-select:none;-webkit-touch-callout:none;-webkit-tap-highlight-color:transparent}
+canvas{position:fixed;inset:0;width:100%;height:100%;display:block}
+#score{position:fixed;left:0;right:0;top:max(18px,env(safe-area-inset-top));text-align:center;pointer-events:none;
+  font-size:34px;font-variant-numeric:tabular-nums;text-shadow:0 0 14px #2effc3}
+#menu{position:fixed;left:0;right:0;bottom:max(9vh,env(safe-area-inset-bottom));padding:0 24px;text-align:center;pointer-events:none}
+#menu[hidden]{display:none}
+h1{margin:0 0 8px;font-size:clamp(34px,9vw,52px);line-height:1.05;font-weight:700;text-shadow:0 0 22px #2effc3}
+p{margin:0 0 20px;text-shadow:0 0 6px #04110f,0 0 6px #04110f}
+button{pointer-events:auto;min-height:52px;padding:0 36px;border:2px solid #ff4d9d;border-radius:26px;background:#1d0716;color:#ffe3f0;
+  font:inherit;font-weight:700;font-size:19px;box-shadow:0 0 22px #ff4d9d88;cursor:pointer;touch-action:manipulation}
+button:focus-visible{outline:3px solid #d9fff3;outline-offset:4px}
+</style>
+</head>
+<body>
+<canvas id="view" aria-label="First-person view from a drone flying through a neon forest"></canvas>
+<div id="score" hidden></div>
+<div id="menu">
+  <h1 id="title">Drone-forest</h1>
+  <p id="info">Hold the left or right side of the screen,<br>or use the arrow keys, to dodge the trees.</p>
+  <button id="go">Fly</button>
+</div>
+<script>
+{
+// ---- Easy things to tweak ----
+const START_SPEED = 13, TOP_SPEED = 32;  // forward, metres per second
+const STRAFE = 8;                        // top sideways speed
+const TILT = 0.3;                        // how far the view banks at full strafe (radians)
+const WOBBLE = matchMedia('(prefers-reduced-motion: reduce)').matches ? 0.15 : 1;
+const EYE = 1.7;                         // camera height
+const BODY = 0.3;                        // half the drone's width, for collisions
+const FAR = 75, ROW_GAP = 7.5, ROWS = 10; // forest depth and spacing
+const WIDTH = 100;                       // the forest repeats sideways after this distance
+const HUES = [160, 160, 172, 186, 290];
+
+const $ = id => document.getElementById(id);
+const canvas = $('view'), c = canvas.getContext('2d');
+const rand = (a, b) => a + Math.random() * (b - a);
+const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
+
+let w, h, focal;
+function resize() {
+  const dpr = Math.min(devicePixelRatio || 1, 2);
+  w = innerWidth; h = innerHeight;
+  canvas.width = w * dpr; canvas.height = h * dpr;
+  c.setTransform(dpr, 0, 0, dpr, 0, 0);
+  focal = clamp(w * 0.8, h * 0.42, h * 0.9);
+}
+addEventListener('resize', resize);
+resize();
+
+let best = 0;
+try { best = +localStorage.getItem('neon-forest-best') || 0; } catch {}
+
+// ---- Forest: rows of trees, recycled to the back once passed ----
+let state = 'menu', time = 0, dist = 0, x = 0, vx = 0, roll = 0, rollV = 0, flash = 0, crashedAt = 0;
+let rows = [];
+
+function makeRow(z) {
+  // Cells shrink with distance flown, but always leave a gap the drone fits through.
+  const n = Math.round(WIDTH / clamp(8.5 - dist / 400, 5.2, 8.5));
+  const cell = WIDTH / n, shift = rand(0, cell);
+  const trees = Array.from({length: n}, (_, i) => {
+    const size = Math.random() ** 1.6;            // mostly slim, some huge
+    return {
+      x: i * cell + shift + rand(-0.22, 0.22) * cell,
+      z: rand(-1.2, 1.2),
+      r: 0.13 + size * 0.55,
+      top: 5 + size * 9 + rand(0, 2),
+      leaf: rand(2.7, 3.6),
+      spread: 1.1 + size * 1.6,
+      hue: HUES[Math.floor(Math.random() * HUES.length)]
+    };
+  });
+  return {z, trees: trees.sort((a, b) => b.z - a.z)};
+}
+function plant(first) {
+  rows = Array.from({length: ROWS}, (_, i) => makeRow(first + i * ROW_GAP));
+}
+// Sideways distance from the drone, wrapped so the forest never ends
+const side = t => ((t.x - x + WIDTH / 2) % WIDTH + WIDTH) % WIDTH - WIDTH / 2;
+
+// ---- Controls ----
+const held = new Map();   // pointer id or key -> direction; the latest press wins
+const keyDir = {ArrowLeft: -1, a: -1, A: -1, ArrowRight: 1, d: 1, D: 1};
+const steer = () => [...held.values()].pop() || 0;
+
+addEventListener('keydown', e => {
+  if (keyDir[e.key]) {
+    e.preventDefault();
+    if (!e.repeat) held.set(e.code, keyDir[e.key]);
+  } else if ((e.key === ' ' || e.key === 'Enter') && state !== 'fly') {
+    e.preventDefault();
+    if (!e.repeat) start();
+  }
+});
+addEventListener('keyup', e => held.delete(e.code));
+canvas.addEventListener('pointerdown', e => {
+  canvas.setPointerCapture(e.pointerId);
+  held.set(e.pointerId, e.clientX < w / 2 ? -1 : 1);
+});
+canvas.addEventListener('pointermove', e => {
+  if (held.has(e.pointerId)) held.set(e.pointerId, e.clientX < w / 2 ? -1 : 1);
+});
+for (const type of ['pointerup', 'pointercancel']) canvas.addEventListener(type, e => held.delete(e.pointerId));
+addEventListener('blur', () => held.clear());
+addEventListener('contextmenu', e => e.preventDefault());
+$('go').addEventListener('click', start);
+
+function start() {
+  if (state === 'crash' && time - crashedAt < 0.4) return;
+  state = 'fly';
+  dist = x = vx = roll = rollV = flash = 0;
+  plant(28);
+  $('menu').hidden = true;
+  $('score').hidden = false;
+  $('go').blur();
+}
+function crash() {
+  state = 'crash';
+  crashedAt = time;
+  flash = 1;
+  rollV += (vx < 0 ? 1 : -1) * 5 * WOBBLE;
+  const m = Math.floor(dist), record = m > best;
+  if (record) {
+    best = m;
+    try { localStorage.setItem('neon-forest-best', best); } catch {}
+  }
+  navigator.vibrate?.(120);
+  $('title').textContent = `${m} m`;
+  $('info').textContent = record ? 'New best flight!' : `Best flight: ${best} m`;
+  $('go').textContent = 'Fly again';
+  $('score').hidden = true;
+  $('menu').hidden = false;
+}
+
+// ---- Simulation ----
+function update(dt) {
+  time += dt;
+  flash = Math.max(0, flash - dt * 2.5);
+  const flying = state === 'fly';
+  const target = flying ? steer() * STRAFE : 0;
+  vx += (target - vx) * (1 - Math.exp(-dt * 5));
+  // Strafing left dips the left side, so the world turns clockwise. A loose spring makes it sway.
+  rollV += ((-vx / STRAFE * TILT - roll) * 70 - rollV * 8) * dt;
+  roll += rollV * dt;
+  if (state === 'crash') return;
+
+  const speed = flying ? START_SPEED + (TOP_SPEED - START_SPEED) * (1 - Math.exp(-dist / 900)) : 4;
+  const step = speed * dt;
+  x += vx * dt;
+  if (flying) {
+    dist += step;
+    $('score').textContent = `${Math.floor(dist)} m`;
+  }
+  for (const row of rows) {
+    row.z -= step;
+    if (!flying) continue;
+    for (const t of row.trees) {
+      const z = row.z + t.z;
+      if (z < 0.6 && z + step > 0 && Math.abs(side(t)) < t.r + BODY) return crash();
+    }
+  }
+  while (rows[0].z < -1.5) {
+    rows.shift();
+    rows.push(makeRow(rows[rows.length - 1].z + ROW_GAP));
+  }
+}
+
+// ---- Drawing ----
+function glow(hue, alpha, width) {
+  c.strokeStyle = `hsl(${hue} 100% 62%)`;
+  c.globalAlpha = alpha * 0.2; c.lineWidth = width * 5; c.stroke();
+  c.globalAlpha = alpha; c.lineWidth = width; c.stroke();
+}
+
+function drawTree(t, z, eye) {
+  if (z < 0.25 || z > FAR) return;
+  const dx = side(t), s = focal / z, px = dx * s;
+  const reach = Math.hypot(w, h) / 2 + t.spread * s;
+  if (Math.abs(px) > reach) return;
+  const alpha = Math.min(1, (FAR - z) / 14, (WIDTH / 2 - Math.abs(dx)) / 6);
+  const near = clamp(1 - z / FAR, 0, 1);
+  const light = alpha * (0.2 + 0.8 * near * near);
+  const line = clamp(s * 0.022, 0.7, 3.5);
+  const y = m => (eye - m) * s;
+  const r = t.r * s;
+
+  // Trunk
+  c.beginPath();
+  c.moveTo(px - r * 1.25, y(0)); c.lineTo(px - r * 0.8, y(t.leaf + 0.8));
+  c.lineTo(px + r * 0.8, y(t.leaf + 0.8)); c.lineTo(px + r * 1.25, y(0));
+  c.globalAlpha = alpha; c.fillStyle = '#061a18'; c.fill();
+  glow(t.hue, light, line);
+
+  // Branches: three curved tiers, always above the drone
+  const tier = (t.top - t.leaf) / 3;
+  for (let i = 0; i < 3; i++) {
+    const b = t.leaf + i * tier, half = t.spread * (1 - i * 0.26) * s;
+    const top = y(b + tier * 1.35), low = y(b);
+    c.beginPath();
+    c.moveTo(px, top);
+    c.quadraticCurveTo(px + half * 0.25, (top + low) / 2, px + half, low);
+    c.quadraticCurveTo(px, low - tier * s * 0.22, px - half, low);
+    c.quadraticCurveTo(px - half * 0.25, (top + low) / 2, px, top);
+    c.globalAlpha = alpha; c.fillStyle = '#05201c'; c.fill();
+    glow(t.hue, light, line);
+  }
+}
+
+function draw() {
+  const R = Math.hypot(w, h);
+  // Small hover movements, always on
+  const sway = WOBBLE * (Math.sin(time * 1.7) * 0.012 + Math.sin(time * 4.3) * 0.005);
+  const bob = WOBBLE * (Math.sin(time * 2.1) * 0.07 + Math.sin(time * 5.3) * 0.02);
+  const pitch = WOBBLE * Math.sin(time * 1.3) * h * 0.006;
+  const eye = EYE + bob;
+  const shake = flash * 14 * WOBBLE;
+
+  c.save();
+  c.translate(w / 2 + rand(-shake, shake), h * 0.5 + pitch + rand(-shake, shake));
+  c.rotate(roll + sway);
+
+  // Sky, moon, ground (y = 0 is the horizon)
+  let g = c.createLinearGradient(0, -h * 0.6, 0, 0);
+  g.addColorStop(0, '#030b12'); g.addColorStop(0.65, '#06242a'); g.addColorStop(1, '#0e5a55');
+  c.fillStyle = g; c.fillRect(-R, -R, 2 * R, R + 1);
+  const m = Math.min(w, h) * 0.17;
+  c.fillStyle = '#ff4d9d';
+  for (const [k, a] of [[1.5, 0.07], [1.22, 0.12], [1, 1]]) {
+    c.globalAlpha = a; c.beginPath(); c.arc(0, -m * 0.75, m * k, 0, 7); c.fill();
+  }
+  c.globalAlpha = 1;
+  g = c.createLinearGradient(0, 0, 0, h * 0.5);
+  g.addColorStop(0, '#0a3b38'); g.addColorStop(0.3, '#05191a'); g.addColorStop(1, '#030d0e');
+  c.fillStyle = g; c.fillRect(-R, 0, 2 * R, R);
+
+  for (let i = rows.length - 1; i >= 0; i--) {
+    // A faint light line on the ground under each row shows the speed
+    const row = rows[i];
+    if (row.z > 0.4 && row.z < FAR) {
+      const gy = eye * focal / row.z;
+      c.globalAlpha = 0.22 * (1 - row.z / FAR); c.strokeStyle = '#2effc3'; c.lineWidth = 1.5;
+      c.beginPath(); c.moveTo(-R, gy); c.lineTo(R, gy); c.stroke();
+    }
+    for (const t of row.trees) drawTree(t, row.z + t.z, eye);
+  }
+  c.restore();
+  c.globalAlpha = 1;
+
+  if (flash > 0) {
+    c.globalAlpha = flash * 0.6; c.fillStyle = '#ff4d9d'; c.fillRect(0, 0, w, h); c.globalAlpha = 1;
+  }
+}
+
+let last = performance.now();
+function frame(now) {
+  const dt = clamp((now - last) / 1000, 0, 0.04);
+  last = now;
+  update(dt);
+  draw();
+  requestAnimationFrame(frame);
+}
+plant(6);
+requestAnimationFrame(frame);
+}
+</script>
+</body>
+</html>
