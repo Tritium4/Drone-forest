@@ -106,7 +106,7 @@ const REAR = {points: 250, charge: 0.6}, MIDDLE = {points: 100, charge: 0.3}; //
 const SIGHT = 60;                        // how far a tank can see
 const FIRE_EVERY = 0.85, FIRE_ANGLE = 15; // seconds between shots, and degrees ahead of the tank, while it hasn't spotted you
 const AIMED_EVERY = 0.4;                 // seconds between aimed shots once it has
-const TRACER = 14;                       // length of the glowing tail, metres
+const TRACER = 28;                       // length of the glowing tail, metres
 const FIRE_FAR = 65;                     // tanks fire within this distance
 const BULLET_SPEED = 22;                 // on top of the drone's own speed
 const FIRE_NEAR = 10;                    // too close for the gun to follow
@@ -864,7 +864,7 @@ function drawBullet(b, eye) {
   const s = focal / b.z, s2 = focal / tail.z;
   const tx = dx - b.v * (tail.z - b.z) / (BULLET_SPEED + speed);
   const hx = dx * s, hy = (eye - bulletY(b)) * s, ex = tx * s2, ey = (eye - bulletY(tail)) * s2;
-  const size = clamp(0.14 * s, 3, 20);     // stays visible from afar
+  const size = clamp(0.22 * s, 4.8, 30);    // stays visible from afar
   c.lineCap = 'round';
   for (const [rgb, a, k] of [['255 50 30', 0.35, 3.4], ['255 120 30', 0.9, 1.6], ['255 250 200', 1, 0.8]]) {
     const fade = c.createLinearGradient(hx, hy, ex, ey);
