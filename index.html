@@ -83,7 +83,8 @@ const BULLET_SPEED = 22;                 // on top of the drone's own speed
 const FIRE_ANGLE = 15;                   // degrees the gun turns towards where the tank is heading
 const FIRE_NEAR = 15, FIRE_FAR = 65;     // tanks hold fire outside this range, so ramming is possible
 const GUN = 2.85;                        // height of the machine gun
-const BANNER = 'Simon hallusinaatio';    // text towed by the airplane
+// Texts towed by the airplane, a new one each time it crosses the sky
+const BANNERS = ['Simon hallusinaatio', 'Yritä edes', 'Hasta la Victoria', 'Älä keskity tähän'];
 const HUES = [160, 160, 172, 186, 290];
 
 const $ = id => document.getElementById(id);
@@ -499,10 +500,11 @@ function drawPlane() {
   const u = clamp(w / 390, 0.9, 1.5);                 // size of one drawing unit in pixels
   c.save();
   c.font = '700 19px ui-rounded, "SF Pro Rounded", system-ui, sans-serif';
-  const chars = [...BANNER], widths = chars.map(ch => c.measureText(ch).width);
-  const len = widths.reduce((a, b) => a + b, 0) + 28, start = 66;
-  const span = w / u + start + len + 120;
-  c.translate(w / 2 + 60 * u - (time * 38 + span * 0.45) % span * u, -h * 0.29);
+  const start = 66, longest = Math.max(...BANNERS.map(text => c.measureText(text).width));
+  const span = w / u + start + longest + 270, flown = time * 38 + span * 0.45;
+  const chars = [...BANNERS[Math.floor(flown / span) % BANNERS.length]], widths = chars.map(ch => c.measureText(ch).width);
+  const len = widths.reduce((a, b) => a + b, 0) + 28;
+  c.translate(w / 2 + 100 * u - flown % span * u, -h * 0.29);
   c.scale(u, u);
   c.lineJoin = c.lineCap = 'round';
   const wave = d => Math.sin(d * 0.035 - time * 4) * 4 * WOBBLE * Math.min(1, d / 60);
