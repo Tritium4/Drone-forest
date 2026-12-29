@@ -86,12 +86,12 @@ const TILT = 0.45;                       // how far the view banks (radians)
 const SETTLE = 9;                         // how fast the wobble after a turn dies out; lower wobbles longer
 const WOBBLE = matchMedia('(prefers-reduced-motion: reduce)').matches ? 0.15 : 1;
 const EYE = 1.7;                         // height above the ground when a flight starts
-const CLIMB = 4.5;                       // top speed up and down
-const LOWEST = 0.6, HIGHEST = 5.5;       // height limits above the ground
+const CLIMB = 4.5, CLIMB_HIGH = 0.4;     // top speed up and down near the ground, and how much each metre of height adds
+const LOWEST = 0.6, HIGHEST = 24;        // height limits above the ground
 const TILT_STEER = 20, TILT_CLIMB = 18;  // degrees of phone tilt for full steering and full climb
 const TILT_DEAD = 1.5;                   // degrees of tilt that are ignored
 const BODY = 0.3;                        // half the drone's width, for collisions
-const FAR = 75, ROW_GAP = 7.5, ROWS = 10; // forest depth and spacing
+const FAR = 90, ROW_GAP = 7.5, ROWS = 12; // forest depth and spacing
 const WIDTH = 100;                       // the forest repeats sideways after this distance
 const HULL = 3;                          // knocks the drone survives
 const BATTERY = 85;                      // seconds of flight on a full battery
@@ -526,7 +526,7 @@ function inSight(t, z) {
     }
     for (const tree of row.trees) {
       const tz = row.z + tree.z;
-      if (tz > 0.3 && tz < z && Math.abs(side(tree) - tx * tz / z) < tree.r + 0.3) return false;
+      if (tz > 0.3 && tz < z && Math.abs(side(tree) - tx * tz / z) < tree.r + 0.3 && eye + rise * tz / z < tree.base + tree.top) return false;
     }
   }
   return true;
@@ -581,7 +581,7 @@ function update(dt) {
   holding = dir && dir === lastDir ? holding + dt : 0;
   lastDir = dir;
   const push = dir * STRAFE * (stick.ramp ? 0.5 + 0.5 * Math.min(1, holding / 0.35) : 1);
-  vy += (stick.climb * CLIMB - vy) * (1 - Math.exp(-dt / GLIDE));
+  vy += (stick.climb * (CLIMB + CLIMB_HIGH * lift) - vy) * (1 - Math.exp(-dt / GLIDE));
   if (state !== 'crash') lift += vy * dt;
   if (lift < LOWEST || lift > HIGHEST) { lift = clamp(lift, LOWEST, HIGHEST); vy = 0; }
   // Bank into a turn. The spring dips slightly past level, then settles.
@@ -647,7 +647,8 @@ function update(dt) {
       } else if (t.limb && y < 3.6 && sx * (sx + t.limb) < 0) {
         battery = Math.min(1, battery + ARCH_CHARGE);
         trick('Through the arch', ARCH_POINTS);
-      } else if (near) trick('Close pass', CLOSE_POINTS);
+      } else if (y > t.top && y - half < t.top + 1 && Math.abs(sx) < 1.2) trick('Treetop skim', CLOSE_POINTS);
+      else if (near) trick('Close pass', CLOSE_POINTS);
     }
   }
   const flew = BULLET_SPEED * dt;
@@ -658,7 +659,7 @@ function update(dt) {
     // Tree trunks stop bullets
     for (const row of rows) for (const t of row.trees) {
       const gap = b.z - row.z - t.z;
-      if (gap <= 0 && gap + flew > 0 && Math.abs(side(t) - side(b)) < t.r) {
+      if (gap <= 0 && gap + flew > 0 && Math.abs(side(t) - side(b)) < t.r && bulletY(b) < t.base + t.top) {
         for (let i = 0; i < 6; i++) sparks.push({x: x + side(b), y: bulletY(b), floor: alt, z: b.z, vx: rand(-3, 3), vy: rand(0, 4), vz: 0,
           life: rand(0.2, 0.45), size: 0.05, hue: rand(0, 40)});
         return false;
@@ -883,7 +884,7 @@ function drawPlane() {
   const span = w / u + start + longest + 270, flown = time * 38 + span * 0.45;
   const chars = [...BANNERS[Math.floor(flown / span) % BANNERS.length]], widths = chars.map(ch => c.measureText(ch).width);
   const len = widths.reduce((a, b) => a + b, 0) + 28;
-  c.translate(w / 2 + 100 * u - flown % span * u, -h * 0.29);
+  c.translate(w / 2 + 100 * u - flown % span * u, -h * 0.29 + lift * h * 0.005);
   c.scale(u, u);
   c.lineJoin = c.lineCap = 'round';
   const wave = d => Math.sin(d * 0.035 - time * 4) * 4 * WOBBLE * Math.min(1, d / 60);
@@ -933,7 +934,7 @@ function draw() {
   // Small hover movements, always on
   const sway = WOBBLE * (Math.sin(time * 1.7) * 0.012 + Math.sin(time * 4.3) * 0.005);
   const bob = WOBBLE * (Math.sin(time * 2.1) * 0.07 + Math.sin(time * 5.3) * 0.02);
-  const pitch = WOBBLE * Math.sin(time * 1.3) * h * 0.006 + vy / CLIMB * h * 0.035 - nose * h * 0.05 * (0.4 + 0.6 * WOBBLE);
+  const pitch = WOBBLE * Math.sin(time * 1.3) * h * 0.006 + clamp(vy / CLIMB, -2, 2) * h * 0.035 - nose * h * 0.05 * (0.4 + 0.6 * WOBBLE);
   const eye = alt + lift + bob;
 
   c.save();
