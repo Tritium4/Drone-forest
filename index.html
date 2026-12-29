@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <title>Drone-forest</title>
-<meta name="claude:search" content="A minimal first-person arcade game. The player flies a drone through a dark neon forest, strafing left and right to dodge glowing trees while the view tilts and wobbles. Endless runner / dodge game with a distance score, played by touch or arrow keys.">
+<meta name="claude:search" content="A minimal first-person arcade game. The player flies a drone through a dark neon forest, strafing left and right to dodge glowing trees and ram moving tanks while the view tilts and wobbles. Endless runner / dodge game with a points score, played by touch or arrow keys.">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <meta name="theme-color" content="#04110f">
 <style>
@@ -15,6 +15,7 @@ html,body{height:100%;margin:0;overflow:hidden;background:#04110f;color:#d9fff3;
 canvas{position:fixed;inset:0;width:100%;height:100%;display:block}
 #score{position:fixed;left:0;right:0;top:max(18px,env(safe-area-inset-top));text-align:center;pointer-events:none;
   font-size:34px;font-variant-numeric:tabular-nums;text-shadow:0 0 14px #2effc3}
+#score small{display:block;font-size:17px;color:#ffc46b;text-shadow:0 0 10px #ff9a1f}
 #menu{position:fixed;left:0;right:0;bottom:max(9vh,env(safe-area-inset-bottom));padding:0 24px;text-align:center;pointer-events:none}
 #menu[hidden]{display:none}
 h1{margin:0 0 8px;font-size:clamp(34px,9vw,52px);line-height:1.05;font-weight:700;text-shadow:0 0 22px #2effc3}
@@ -26,10 +27,10 @@ button:focus-visible{outline:3px solid #d9fff3;outline-offset:4px}
 </head>
 <body>
 <canvas id="view" aria-label="First-person view from a drone flying through a neon forest"></canvas>
-<div id="score" hidden></div>
+<div id="score" hidden><span id="points"></span><small id="hits"></small></div>
 <div id="menu">
   <h1 id="title">Drone-forest</h1>
-  <p id="info">Hold the left or right side of the screen,<br>or use the arrow keys, to dodge the trees.</p>
+  <p id="info">Hold the left or right side of the screen,<br>or use the arrow keys.<br>Dodge the trees. Ram the tanks.</p>
   <button id="go">Fly</button>
 </div>
 <script>
@@ -43,6 +44,9 @@ const EYE = 1.7;                         // camera height
 const BODY = 0.3;                        // half the drone's width, for collisions
 const FAR = 75, ROW_GAP = 7.5, ROWS = 10; // forest depth and spacing
 const WIDTH = 100;                       // the forest repeats sideways after this distance
+const TANK_EVERY = 4;                    // a tank after every this many rows of trees
+const TANK_POINTS = 100;                 // flying gives 1 point per metre
+const TANK_HALF = 2.4;                   // half a tank's length
 const HUES = [160, 160, 172, 186, 290];
 
 const $ = id => document.getElementById(id);
@@ -65,8 +69,11 @@ let best = 0;
 try { best = +localStorage.getItem('neon-forest-best') || 0; } catch {}
 
 // ---- Forest: rows of trees, recycled to the back once passed ----
-let state = 'menu', time = 0, dist = 0, x = 0, vx = 0, roll = 0, rollV = 0, flash = 0, crashedAt = 0;
-let rows = [];
+let state = 'menu', time = 0, dist = 0, x = 0, vx = 0, roll = 0, rollV = 0, flash = 0, flashColor = '#ff4d9d', crashedAt = 0;
+let rows = [], sparks = [], planted = 0, hits = 0;
+
+const pace = () => state === 'fly' ? START_SPEED + (TOP_SPEED - START_SPEED) * (1 - Math.exp(-dist / 900)) : 4;
+const points = () => Math.floor(dist) + hits * TANK_POINTS;
 
 function makeRow(z) {
   // Cells shrink with distance flown, but always leave a gap the drone fits through.
@@ -84,9 +91,17 @@ function makeRow(z) {
       hue: HUES[Math.floor(Math.random() * HUES.length)]
     };
   });
-  return {z, trees: trees.sort((a, b) => b.z - a.z)};
+  const tank = ++planted % TANK_EVERY === 0 ? makeTank(z - ROW_GAP / 2) : null;
+  return {z, tank, trees: trees.sort((a, b) => b.z - a.z)};
+}
+// Tanks drive in the open lane in front of their row, timed to cross near the drone's path
+function makeTank(z) {
+  const v = rand(2.5, 5.5) * (Math.random() < 0.5 ? -1 : 1);
+  return {v, x: x + rand(-6, 6) - v * z / pace()};
 }
 function plant(first) {
+  planted = 0;
+  sparks = [];
   rows = Array.from({length: ROWS}, (_, i) => makeRow(first + i * ROW_GAP));
 }
 // Sideways distance from the drone, wrapped so the forest never ends
@@ -122,7 +137,7 @@ $('go').addEventListener('click', start);
 function start() {
   if (state === 'crash' && time - crashedAt < 0.4) return;
   state = 'fly';
-  dist = x = vx = roll = rollV = flash = 0;
+  dist = x = vx = roll = rollV = flash = hits = 0;
   plant(28);
   $('menu').hidden = true;
   $('score').hidden = false;
@@ -132,18 +147,37 @@ function crash() {
   state = 'crash';
   crashedAt = time;
   flash = 1;
+  flashColor = '#ff4d9d';
   rollV += (vx < 0 ? 1 : -1) * 5 * WOBBLE;
-  const m = Math.floor(dist), record = m > best;
+  const m = points(), record = m > best;
   if (record) {
     best = m;
     try { localStorage.setItem('neon-forest-best', best); } catch {}
   }
   navigator.vibrate?.(120);
-  $('title').textContent = `${m} m`;
-  $('info').textContent = record ? 'New best flight!' : `Best flight: ${best} m`;
+  $('title').textContent = `${m} points`;
+  $('info').textContent = `${tankText()}. ` + (record ? 'New best!' : `Best: ${best} points`);
   $('go').textContent = 'Fly again';
   $('score').hidden = true;
   $('menu').hidden = false;
+}
+
+const tankText = () => `${hits} ${hits === 1 ? 'tank' : 'tanks'} hit`;
+
+function hitTank(row, speed) {
+  hits++;
+  flash = 0.6;
+  flashColor = '#ffb03a';
+  rollV += rand(-2.5, 2.5) * WOBBLE;
+  navigator.vibrate?.(50);
+  for (let i = 0; i < 45; i++) {
+    const a = rand(0, 7), v = rand(1, 7);
+    sparks.push({x: x + rand(-1.5, 1.5), y: rand(0.5, 2.2), z: rand(2, 7), vx: Math.cos(a) * v, vy: Math.sin(a) * v + 3,
+      vz: speed * rand(0.7, 1.3), life: rand(0.5, 1.1), size: rand(0.05, 0.17), hue: rand(18, 48)});
+  }
+  row.tank = null;
+  // The blast clears the trees the tank was hiding
+  row.trees = row.trees.filter(t => Math.abs(side(t)) > 3);
 }
 
 // ---- Simulation ----
@@ -156,18 +190,29 @@ function update(dt) {
   // Strafing left dips the left side, so the world turns clockwise. A loose spring makes it sway.
   rollV += ((-vx / STRAFE * TILT - roll) * 70 - rollV * 8) * dt;
   roll += rollV * dt;
+  for (const p of sparks) {
+    p.life -= dt; p.vy -= 9 * dt;
+    p.x += p.vx * dt; p.y = Math.max(0.03, p.y + p.vy * dt);
+    p.z += (p.vz - (flying ? pace() : 0)) * dt;
+  }
+  sparks = sparks.filter(p => p.life > 0);
+  for (const row of rows) if (row.tank) row.tank.x += row.tank.v * dt;
   if (state === 'crash') return;
 
-  const speed = flying ? START_SPEED + (TOP_SPEED - START_SPEED) * (1 - Math.exp(-dist / 900)) : 4;
-  const step = speed * dt;
+  const speed = pace(), step = speed * dt;
   x += vx * dt;
   if (flying) {
     dist += step;
-    $('score').textContent = `${Math.floor(dist)} m`;
+    $('points').textContent = points();
+    $('hits').textContent = tankText();
   }
   for (const row of rows) {
     row.z -= step;
     if (!flying) continue;
+    if (row.tank) {
+      const z = row.z - ROW_GAP / 2;
+      if (z < 0.6 && z + step > 0 && Math.abs(side(row.tank)) < TANK_HALF + BODY) hitTank(row, speed);
+    }
     for (const t of row.trees) {
       const z = row.z + t.z;
       if (z < 0.6 && z + step > 0 && Math.abs(side(t)) < t.r + BODY) return crash();
@@ -220,6 +265,47 @@ function drawTree(t, z, eye) {
   }
 }
 
+// Side view of a tank, in metres, driving towards +x. Mirrored when it drives left.
+const box = (x, y, w, h, r) => { c.beginPath(); c.roundRect(x, y, w, h, r); };
+const poly = pts => { c.beginPath(); pts.forEach(([x, y]) => c.lineTo(x, y)); c.closePath(); };
+function drawTank(t, z, eye) {
+  if (z < 0.25 || z > FAR) return;
+  const dx = side(t), s = focal / z;
+  if (Math.abs(dx * s) > Math.hypot(w, h) / 2 + 5 * s) return;
+  const alpha = clamp(Math.min((FAR - z) / 14, (WIDTH / 2 - Math.abs(dx)) / 6), 0, 1);
+  const light = alpha * (0.55 + 0.45 * (1 - z / FAR));
+  const line = clamp(s * 0.025, 0.9, 4) / s;
+  const part = fill => { c.globalAlpha = alpha; c.fillStyle = fill; c.fill(); glow(36, light, line); };
+  c.save();
+  c.translate(dx * s, eye * s);
+  c.scale(t.v < 0 ? -s : s, -s);          // from here y points up, 0 is the ground
+  c.lineJoin = 'round';
+  box(0.8, 1.86, 2.9, 0.16, 0.05); part('#3a1c05');                                   // gun
+  box(3.5, 1.8, 0.35, 0.28, 0.06); part('#3a1c05');
+  poly([[-1.35, 1.5], [-1.15, 2.25], [0.5, 2.25], [1.15, 1.5]]); part('#2b1505');     // turret
+  box(-0.75, 2.25, 0.7, 0.2, 0.06); part('#3a1c05');                                  // hatch
+  poly([[-2.4, 0.8], [-2.25, 1.5], [1.75, 1.5], [2.5, 0.95], [2.3, 0.8]]); part('#2b1505'); // hull
+  box(-2.4, 0, 4.8, 0.92, 0.46); part('#170b04');                                     // track
+  const spin = t.x / 0.3;
+  for (let i = 0; i < 5; i++) {
+    const wx = -1.8 + i * 0.9, a = -spin * Math.sign(t.v);
+    c.beginPath(); c.arc(wx, 0.46, 0.3, 0, 7);
+    c.moveTo(wx - Math.cos(a) * 0.3, 0.46 - Math.sin(a) * 0.3); c.lineTo(wx + Math.cos(a) * 0.3, 0.46 + Math.sin(a) * 0.3);
+    c.globalAlpha = light * 0.8; c.lineWidth = line; c.stroke();
+  }
+  c.restore();
+}
+
+function drawSparks(eye) {
+  for (const p of sparks) {
+    if (p.z < 0.4) continue;
+    const s = focal / p.z;
+    c.globalAlpha = Math.min(1, p.life * 2);
+    c.fillStyle = `hsl(${p.hue} 100% 62%)`;
+    c.beginPath(); c.arc((p.x - x) * s, (eye - p.y) * s, p.size * s, 0, 7); c.fill();
+  }
+}
+
 function draw() {
   const R = Math.hypot(w, h);
   // Small hover movements, always on
@@ -256,12 +342,14 @@ function draw() {
       c.beginPath(); c.moveTo(-R, gy); c.lineTo(R, gy); c.stroke();
     }
     for (const t of row.trees) drawTree(t, row.z + t.z, eye);
+    if (row.tank) drawTank(row.tank, row.z - ROW_GAP / 2, eye);
   }
+  drawSparks(eye);
   c.restore();
   c.globalAlpha = 1;
 
   if (flash > 0) {
-    c.globalAlpha = flash * 0.6; c.fillStyle = '#ff4d9d'; c.fillRect(0, 0, w, h); c.globalAlpha = 1;
+    c.globalAlpha = flash * 0.6; c.fillStyle = flashColor; c.fillRect(0, 0, w, h); c.globalAlpha = 1;
   }
 }
 
