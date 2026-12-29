@@ -104,12 +104,13 @@ const TANK_HALF = 2.4;                   // half a tank's length
 const TANK_SPEED = [3.5, 5];             // slowest and fastest tank
 const REAR = {points: 250, charge: 0.6}, MIDDLE = {points: 100, charge: 0.3}; // a stealth hit doubles the points, being spotted cuts the charge
 const SIGHT = 60;                        // how far a tank can see
-const FIRE_EVERY = 0.85, FIRE_ANGLE = 15; // seconds between shots, and degrees ahead of the tank, while it hasn't spotted you
-const AIMED_EVERY = 0.4;                 // seconds between aimed shots once it has
+const FIRE_EVERY = 0.3;                  // seconds between shots while it hasn't spotted you
+const FIRE_ANGLE = [12, 32];             // those shots sweep this many degrees ahead of the tank
+const AIMED_EVERY = 0.16;                // seconds between aimed shots once it has
 const TRACER = 28;                       // length of the glowing tail, metres
 const FIRE_FAR = 65;                     // tanks fire within this distance
 const BULLET_SPEED = 22;                 // on top of the drone's own speed
-const FIRE_NEAR = 10;                    // too close for the gun to follow
+const FIRE_NEAR = 6;                     // too close for the gun to follow
 const GUN = 2.85;                        // height of the machine gun
 // Texts towed by the airplane, a new one each time it crosses the sky
 const BANNERS = ['Simon hallusinaatio', 'Yritä edes', 'Hasta la Victoria', 'Älä keskity tähän'];
@@ -543,7 +544,7 @@ function driveTank(t, z, dt) {
   t.seen = inSight(t, z);
   if (t.seen) {
     // Speed and sideways movement give the drone away. It is harder to notice from behind and from afar.
-    const noise = 0.03 + 0.30 * (Math.max(0, speed) / CRUISE) ** 1.5 + 0.1 * Math.min(1, Math.hypot(vx, vy) / STRAFE);
+    const noise = 0.03 + 0.42 * (Math.max(0, speed) / CRUISE) ** 1.5 + 0.1 * Math.min(1, Math.hypot(vx, vy) / STRAFE);
     const behind = -side(t) * t.dir < 0 ? 0.5 : 1;
     t.aware += noise * behind * (1.5 - z / SIGHT) * (1 + hits * 0.04) * dt;
   } else t.aware -= 0.2 * dt;
@@ -561,9 +562,9 @@ function driveTank(t, z, dt) {
   const aimed = t.alert && t.seen;
   t.reload = t.alert ? AIMED_EVERY : FIRE_EVERY;
   t.fired = time;
-  const flight = z / (BULLET_SPEED + Math.max(0, speed)), spread = aimed ? 0.35 : 0.6;
-  const v = aimed ? (-side(t) + vx * flight * 0.4 + rand(-spread, spread)) / flight
-    : t.dir * BULLET_SPEED * Math.tan(FIRE_ANGLE * Math.PI / 180);
+  const flight = z / (BULLET_SPEED + Math.max(0, speed)), spread = aimed ? 0.25 : 0.6;
+  const v = aimed ? (-side(t) + vx * flight + rand(-spread, spread)) / flight
+    : t.dir * BULLET_SPEED * Math.tan(rand(...FIRE_ANGLE) * Math.PI / 180);
   bullets.push({x: t.x, v, z, from: z, top: ground(t.x, dist + z) + GUN, end: alt + lift - 0.1 + rand(-spread, spread)});
 }
 
