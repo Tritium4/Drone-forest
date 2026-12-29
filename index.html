@@ -80,7 +80,7 @@ const CRUISE = 9;                        // forward speed, metres per second
 const STRAFE = 10;                       // top sideways speed
 const GLIDE = 0.1;                       // seconds the drone needs to follow the controls; higher feels heavier
 const TILT = 0.45;                       // how far the view banks (radians)
-const SETTLE = 3.2;                       // how fast the wobble after a turn dies out; lower wobbles longer
+const SETTLE = 9;                         // how fast the wobble after a turn dies out; lower wobbles longer
 const WOBBLE = matchMedia('(prefers-reduced-motion: reduce)').matches ? 0.15 : 1;
 const EYE = 1.7;                         // camera height
 const BODY = 0.3;                        // half the drone's width, for collisions
@@ -497,7 +497,7 @@ function update(dt) {
   holding = dir && dir === lastDir ? holding + dt : 0;
   lastDir = dir;
   const push = dir * STRAFE * (0.5 + 0.5 * Math.min(1, holding / 0.35));
-  // Bank into a turn. A loose spring overshoots and wobbles afterwards.
+  // Bank into a turn. The spring dips slightly past level, then settles.
   const lean = clamp(0.8 * vx + 0.5 * (push - vx), -1.2 * STRAFE, 1.2 * STRAFE) / STRAFE;
   rollV += ((-lean * TILT - roll) * 105 - rollV * (WOBBLE < 1 ? 18 : SETTLE)) * dt;
   roll += rollV * dt;
