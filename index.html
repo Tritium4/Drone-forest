@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <title>Drone-forest</title>
-<meta name="claude:search" content="A minimal first-person arcade game. The player flies a drone through a dark neon forest, strafing left and right to dodge glowing trees and ram moving tanks while the view tilts and wobbles. Endless runner / dodge game with a points score, played by touch or arrow keys.">
+<meta name="claude:search" content="A minimal first-person arcade game. The player flies a drone through a dark neon forest, strafing left and right to dodge glowing trees and ram moving tanks that fire tracers while the view tilts and wobbles. Endless runner / dodge game with a points score, played by touch or arrow keys.">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <meta name="theme-color" content="#04110f">
 <style>
@@ -30,7 +30,7 @@ button:focus-visible{outline:3px solid #d9fff3;outline-offset:4px}
 <div id="score" hidden><span id="points"></span><small id="hits"></small></div>
 <div id="menu">
   <h1 id="title">Drone-forest</h1>
-  <p id="info">Hold the left or right side of the screen,<br>or use the arrow keys.<br>Dodge the trees. Ram the tanks.</p>
+  <p id="info">Hold the left or right side of the screen,<br>or use the arrow keys.<br>Dodge trees and tracers. Ram the tanks.</p>
   <button id="go">Fly</button>
 </div>
 <script>
@@ -44,9 +44,13 @@ const EYE = 1.7;                         // camera height
 const BODY = 0.3;                        // half the drone's width, for collisions
 const FAR = 75, ROW_GAP = 7.5, ROWS = 10; // forest depth and spacing
 const WIDTH = 100;                       // the forest repeats sideways after this distance
-const TANK_EVERY = 4;                    // a tank after every this many rows of trees
+const TANK_EVERY = 6;                    // a tank after every this many rows of trees
 const TANK_POINTS = 100;                 // flying gives 1 point per metre
 const TANK_HALF = 2.4;                   // half a tank's length
+const FIRE_EVERY = 1.0;                  // seconds between a tank's shots
+const BULLET_SPEED = 22;                 // on top of the drone's own speed
+const FIRE_NEAR = 15, FIRE_FAR = 65;     // tanks hold fire outside this range, so ramming is possible
+const GUN = 2.85;                        // height of the machine gun
 const HUES = [160, 160, 172, 186, 290];
 
 const $ = id => document.getElementById(id);
@@ -70,7 +74,7 @@ try { best = +localStorage.getItem('neon-forest-best') || 0; } catch {}
 
 // ---- Forest: rows of trees, recycled to the back once passed ----
 let state = 'menu', time = 0, dist = 0, x = 0, vx = 0, roll = 0, rollV = 0, flash = 0, flashColor = '#ff4d9d', crashedAt = 0;
-let rows = [], sparks = [], planted = 0, hits = 0;
+let rows = [], sparks = [], bullets = [], planted = 0, hits = 0;
 
 const pace = () => state === 'fly' ? START_SPEED + (TOP_SPEED - START_SPEED) * (1 - Math.exp(-dist / 900)) : 4;
 const points = () => Math.floor(dist) + hits * TANK_POINTS;
@@ -94,14 +98,16 @@ function makeRow(z) {
   const tank = ++planted % TANK_EVERY === 0 ? makeTank(z - ROW_GAP / 2) : null;
   return {z, tank, trees: trees.sort((a, b) => b.z - a.z)};
 }
-// Tanks drive in the open lane in front of their row, timed to cross near the drone's path
+// Tanks drive in the open lane in front of their row, timed to cross the drone's path
+// while still ahead, so their fire is a real threat
 function makeTank(z) {
-  const v = rand(2.5, 5.5) * (Math.random() < 0.5 ? -1 : 1);
-  return {v, x: x + rand(-6, 6) - v * z / pace()};
+  const v = rand(1.8, 4) * (Math.random() < 0.5 ? -1 : 1);
+  return {v, reload: rand(0, FIRE_EVERY), x: x + rand(-3, 3) - v * (z - rand(0, 30)) / pace()};
 }
 function plant(first) {
   planted = 0;
   sparks = [];
+  bullets = [];
   rows = Array.from({length: ROWS}, (_, i) => makeRow(first + i * ROW_GAP));
 }
 // Sideways distance from the drone, wrapped so the forest never ends
@@ -143,8 +149,9 @@ function start() {
   $('score').hidden = false;
   $('go').blur();
 }
-function crash() {
+function crash(cause) {
   state = 'crash';
+  bullets = [];
   crashedAt = time;
   flash = 1;
   flashColor = '#ff4d9d';
@@ -156,7 +163,7 @@ function crash() {
   }
   navigator.vibrate?.(120);
   $('title').textContent = `${m} points`;
-  $('info').textContent = `${tankText()}. ` + (record ? 'New best!' : `Best: ${best} points`);
+  $('info').textContent = `${cause} ${tankText()}. ` + (record ? 'New best!' : `Best: ${best} points`);
   $('go').textContent = 'Fly again';
   $('score').hidden = true;
   $('menu').hidden = false;
@@ -180,6 +187,9 @@ function hitTank(row, speed) {
   row.trees = row.trees.filter(t => Math.abs(side(t)) > 3);
 }
 
+// Bullets leave the gun and sink to the drone's height on the way
+const bulletY = b => EYE - 0.1 + (GUN - EYE + 0.1) * clamp(b.z / b.from, 0, 1);
+
 // ---- Simulation ----
 function update(dt) {
   time += dt;
@@ -196,10 +206,21 @@ function update(dt) {
     p.z += (p.vz - (flying ? pace() : 0)) * dt;
   }
   sparks = sparks.filter(p => p.life > 0);
-  for (const row of rows) if (row.tank) row.tank.x += row.tank.v * dt;
+  for (const row of rows) {
+    const t = row.tank;
+    if (!t) continue;
+    t.x += t.v * dt;
+    const z = row.z - ROW_GAP / 2;
+    t.reload -= dt;
+    if (state !== 'crash' && t.reload <= 0 && z > FIRE_NEAR && z < FIRE_FAR) {
+      t.reload = FIRE_EVERY;
+      bullets.push({x: t.x - 0.4 * Math.sign(t.v), z, from: z});
+    }
+  }
   if (state === 'crash') return;
 
   const speed = pace(), step = speed * dt;
+  let shot = false;
   x += vx * dt;
   if (flying) {
     dist += step;
@@ -215,9 +236,25 @@ function update(dt) {
     }
     for (const t of row.trees) {
       const z = row.z + t.z;
-      if (z < 0.6 && z + step > 0 && Math.abs(side(t)) < t.r + BODY) return crash();
+      if (z < 0.6 && z + step > 0 && Math.abs(side(t)) < t.r + BODY) return crash('Hit a tree.');
     }
   }
+  const flew = BULLET_SPEED * dt;
+  bullets = bullets.filter(b => {
+    b.z -= step + flew;
+    // Tree trunks stop bullets
+    for (const row of rows) for (const t of row.trees) {
+      const gap = b.z - row.z - t.z;
+      if (gap <= 0 && gap + flew > 0 && Math.abs(side(t) - side(b)) < t.r) {
+        for (let i = 0; i < 6; i++) sparks.push({x: x + side(b), y: bulletY(b), z: b.z, vx: rand(-3, 3), vy: rand(0, 4), vz: 0,
+          life: rand(0.2, 0.45), size: 0.05, hue: rand(0, 40)});
+        return false;
+      }
+    }
+    if (flying && b.z <= 0.3 && Math.abs(side(b)) < BODY + 0.1) shot = true;
+    return b.z > 0;
+  });
+  if (shot) return crash('Shot down.');
   while (rows[0].z < -1.5) {
     rows.shift();
     rows.push(makeRow(rows[rows.length - 1].z + ROW_GAP));
@@ -286,6 +323,15 @@ function drawTank(t, z, eye) {
   box(-0.75, 2.25, 0.7, 0.2, 0.06); part('#3a1c05');                                  // hatch
   poly([[-2.4, 0.8], [-2.25, 1.5], [1.75, 1.5], [2.5, 0.95], [2.3, 0.8]]); part('#2b1505'); // hull
   box(-2.4, 0, 4.8, 0.92, 0.46); part('#170b04');                                     // track
+  // Machine gun on the roof, pointing at the drone
+  box(-0.47, 2.45, 0.14, 0.3, 0.02); part('#3a1c05');
+  box(-0.72, 2.62, 0.64, 0.46, 0.08); part('#3a1c05');
+  c.beginPath(); c.arc(-0.4, GUN, 0.11, 0, 7); part('#120703');
+  const fired = FIRE_EVERY - t.reload;
+  if (fired < 0.12 && z > FIRE_NEAR - 3 && z < FIRE_FAR) {
+    c.fillStyle = '#ff5a4d'; c.globalAlpha = alpha * 0.5; c.beginPath(); c.arc(-0.4, GUN, 0.75, 0, 7); c.fill();
+    c.fillStyle = '#fff3d6'; c.globalAlpha = alpha; c.beginPath(); c.arc(-0.4, GUN, 0.32, 0, 7); c.fill();
+  }
   const spin = t.x / 0.3;
   for (let i = 0; i < 5; i++) {
     const wx = -1.8 + i * 0.9, a = -spin * Math.sign(t.v);
@@ -294,6 +340,19 @@ function drawTank(t, z, eye) {
     c.globalAlpha = light * 0.8; c.lineWidth = line; c.stroke();
   }
   c.restore();
+}
+
+function drawBullet(b, eye) {
+  if (b.z < 0.4) return;
+  const dx = side(b), tail = {z: Math.min(b.z + 5, b.from), from: b.from};
+  const s = focal / b.z, s2 = focal / tail.z;
+  const hx = dx * s, hy = (eye - bulletY(b)) * s, size = Math.max(2, 0.09 * s);
+  c.lineCap = 'round';
+  for (const [color, a, k] of [['#ff3b30', 0.3, 3.2], ['#ff5a4d', 0.9, 1.5], ['#fff3d6', 1, 0.7]]) {
+    c.globalAlpha = a; c.strokeStyle = color; c.lineWidth = size * k;
+    c.beginPath(); c.moveTo(dx * s2, (eye - bulletY(tail)) * s2); c.lineTo(hx, hy); c.stroke();
+  }
+  c.lineCap = 'butt';
 }
 
 function drawSparks(eye) {
@@ -343,6 +402,7 @@ function draw() {
     }
     for (const t of row.trees) drawTree(t, row.z + t.z, eye);
     if (row.tank) drawTank(row.tank, row.z - ROW_GAP / 2, eye);
+    for (const b of bullets) if (b.z <= row.z && b.z > row.z - ROW_GAP) drawBullet(b, eye);
   }
   drawSparks(eye);
   c.restore();
