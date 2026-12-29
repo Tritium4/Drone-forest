@@ -77,9 +77,10 @@ const SCORES_URL = '';
 
 // ---- Easy things to tweak ----
 const CRUISE = 9;                        // forward speed, metres per second
-const STRAFE = 7;                        // top sideways speed
-const GLIDE = 0.15;                      // seconds the drone needs to follow the controls; higher feels heavier
-const TILT = 0.32;                       // how far the view banks (radians)
+const STRAFE = 10;                       // top sideways speed
+const GLIDE = 0.1;                       // seconds the drone needs to follow the controls; higher feels heavier
+const TILT = 0.45;                       // how far the view banks (radians)
+const SETTLE = 3.2;                       // how fast the wobble after a turn dies out; lower wobbles longer
 const WOBBLE = matchMedia('(prefers-reduced-motion: reduce)').matches ? 0.15 : 1;
 const EYE = 1.7;                         // camera height
 const BODY = 0.3;                        // half the drone's width, for collisions
@@ -133,7 +134,7 @@ let best = 0;
 try { best = +localStorage.getItem('drone-forest-stalk-best') || 0; } catch {}
 
 // ---- Forest: rows of trees, recycled to the back once passed ----
-let state = 'menu', time = 0, dist = 0, speed = 3, x = 0, vx = 0, roll = 0, rollV = 0, nose = 0;
+let state = 'menu', time = 0, dist = 0, speed = 3, x = 0, vx = 0, roll = 0, rollV = 0, nose = 0, holding = 0, lastDir = 0;
 let flash = 0, flashColor = '#ff4d9d', crashedAt = 0, safeUntil = 0;
 let rows = [], sparks = [], bullets = [];
 let score = 0, hits = 0, battery = 1, hull = HULL;
@@ -491,10 +492,14 @@ function update(dt) {
   time += dt;
   flash = Math.max(0, flash - dt * 2);
   const flying = state === 'fly', brake = flying && braking();
-  const push = flying ? steer() * STRAFE : 0;
-  // Bank into a turn, then lean back to stop, like a real drone. A firm spring makes it settle quickly.
-  const lean = clamp(0.5 * vx + 0.6 * (push - vx), -1.2 * STRAFE, 1.2 * STRAFE) / STRAFE;
-  rollV += ((-lean * TILT - roll) * 120 - rollV * 17) * dt;
+  // Reacts at once, then builds up to full speed while held. Short taps stay precise.
+  const dir = flying ? steer() : 0;
+  holding = dir && dir === lastDir ? holding + dt : 0;
+  lastDir = dir;
+  const push = dir * STRAFE * (0.5 + 0.5 * Math.min(1, holding / 0.35));
+  // Bank into a turn. A loose spring overshoots and wobbles afterwards.
+  const lean = clamp(0.8 * vx + 0.5 * (push - vx), -1.2 * STRAFE, 1.2 * STRAFE) / STRAFE;
+  rollV += ((-lean * TILT - roll) * 105 - rollV * (WOBBLE < 1 ? 18 : SETTLE)) * dt;
   roll += rollV * dt;
   vx += (push - vx) * (1 - Math.exp(-dt / GLIDE));
   const goal = state === 'crash' ? 0 : flying ? (brake ? 0 : CRUISE) : 3;
