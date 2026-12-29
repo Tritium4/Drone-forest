@@ -3,10 +3,11 @@
 <head>
 <meta charset="utf-8">
 <title>Drone-forest</title>
-<meta name="claude:search" content="A minimal first-person arcade game. The player flies a drone through a dark neon forest, strafing left and right to dodge glowing trees and ram moving tanks that fire tracers while the view tilts and wobbles. An airplane tows a banner across the sky. Endless runner / dodge game with a points score, played by touch or arrow keys.">
+<meta name="claude:search" content="A minimal first-person arcade game. The player flies a drone through a dark neon forest, strafing left and right to dodge glowing trees and ram moving tanks that fire tracers while the view tilts and wobbles. An airplane tows a banner across the sky. Endless runner / dodge game with a points score and an arcade high score list, played by touch or arrow keys.">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <meta name="theme-color" content="#04110f">
 <style>
+@font-face{font-family:Arcade;src:url(fonts/press-start-2p-latin-400-normal.woff2) format("woff2");font-display:swap}
 :root{color-scheme:dark}
 *{box-sizing:border-box}
 html,body{height:100%;margin:0;overflow:hidden;background:#04110f;color:#d9fff3;
@@ -23,6 +24,25 @@ p{margin:0 0 20px;text-shadow:0 0 6px #04110f,0 0 6px #04110f}
 button{pointer-events:auto;min-height:52px;padding:0 36px;border:2px solid #ff4d9d;border-radius:26px;background:#1d0716;color:#ffe3f0;
   font:inherit;font-weight:700;font-size:19px;box-shadow:0 0 22px #ff4d9d88;cursor:pointer;touch-action:manipulation}
 button:focus-visible{outline:3px solid #d9fff3;outline-offset:4px}
+#menu.over{top:0;bottom:0;padding:max(5vh,env(safe-area-inset-top)) 16px max(24px,env(safe-area-inset-bottom));
+  overflow-y:auto;touch-action:pan-y;pointer-events:auto;background:#04110fcc}
+#menu.over h1{font:400 clamp(20px,6.4vw,32px)/1.3 Arcade,monospace}
+#menu.over p{margin-bottom:16px}
+[hidden]{display:none!important}
+#save{display:flex;gap:10px;justify-content:center;max-width:360px;margin:0 auto 6px}
+#name{flex:1;min-width:0;height:52px;padding:0 12px;border:2px solid #2effc3;border-radius:8px;background:#04110f;color:#d9fff3;
+  font:400 16px Arcade,monospace;text-transform:uppercase;text-align:center;user-select:text;-webkit-user-select:text;touch-action:manipulation}
+#name::placeholder{color:#7fb5a5}
+#name:focus-visible{outline:3px solid #d9fff3;outline-offset:2px}
+#save button{padding:0 18px;border-radius:8px;border-color:#2effc3;background:#06382c;color:#d9fff3;box-shadow:none}
+#board{max-width:360px;margin:18px auto 22px;font:400 13px/1 Arcade,monospace}
+#board h2{margin:0 0 8px;font:inherit;font-size:17px;color:#ff7db8;text-shadow:0 0 12px #ff4d9d}
+#board ol{list-style:none;margin:0;padding:0}
+#board li{display:grid;grid-template-columns:2.4em 1fr auto;gap:8px;padding:6px 8px;text-align:left}
+#board li:nth-child(1){color:#ffc46b}
+#board li.you{background:#ff4d9d;color:#1d0716}
+#scope,#note{margin:0 0 10px;font:500 14px/1.4 ui-rounded,system-ui,sans-serif;color:#a9d6c8}
+#more{margin-left:10px;border-color:#2effc3;background:#06382c;color:#d9fff3;box-shadow:none;padding:0 22px}
 </style>
 </head>
 <body>
@@ -31,10 +51,21 @@ button:focus-visible{outline:3px solid #d9fff3;outline-offset:4px}
 <div id="menu">
   <h1 id="title">Drone-forest</h1>
   <p id="info">Hold the left or right side of the screen,<br>or use the arrow keys.<br>Dodge trees and tracers. Ram the tanks.</p>
-  <button id="go">Fly</button>
+  <form id="save" hidden>
+    <input id="name" maxlength="10" placeholder="YOUR NAME" aria-label="Your name for the high score list" autocomplete="off" autocapitalize="characters" spellcheck="false" enterkeyhint="done">
+    <button id="send">Save</button>
+  </form>
+  <p id="note" role="status" hidden></p>
+  <div id="board" hidden><h2>High scores</h2><p id="scope"></p><ol id="list"></ol></div>
+  <button id="go">Fly</button><button id="more">Scores</button>
 </div>
 <script>
 {
+// ---- Shared high scores ----
+// Address of a Firebase Realtime Database, like 'https://my-game-default-rtdb.europe-west1.firebasedatabase.app'.
+// While this is empty, scores are only kept on each player's own device.
+const SCORES_URL = '';
+
 // ---- Easy things to tweak ----
 const START_SPEED = 13, TOP_SPEED = 32;  // forward, metres per second
 const STRAFE = 8;                        // top sideways speed
@@ -121,6 +152,7 @@ const keyDir = {ArrowLeft: -1, a: -1, A: -1, ArrowRight: 1, d: 1, D: 1};
 const steer = () => [...held.values()].pop() || 0;
 
 addEventListener('keydown', e => {
+  if (e.target.closest?.('input, button')) return;   // typing a name, or pressing a focused button
   if (keyDir[e.key]) {
     e.preventDefault();
     if (!e.repeat) held.set(e.code, keyDir[e.key]);
@@ -144,10 +176,13 @@ $('go').addEventListener('click', start);
 
 function start() {
   if (state === 'crash' && time - crashedAt < 0.4) return;
+  screen++;
   state = 'fly';
   dist = x = vx = roll = rollV = flash = hits = 0;
   plant(28);
   $('menu').hidden = true;
+  $('name').blur();
+  scrollTo(0, 0);
   $('score').hidden = false;
   $('go').blur();
 }
@@ -165,11 +200,109 @@ function crash(cause) {
   }
   navigator.vibrate?.(120);
   $('title').textContent = `${m} points`;
+  $('info').hidden = false;
   $('info').textContent = `${cause} ${tankText()}. ` + (record ? 'New best!' : `Best: ${best} points`);
   $('go').textContent = 'Fly again';
   $('score').hidden = true;
   $('menu').hidden = false;
+  gameOver(m);
 }
+
+// ---- High scores ----
+let finalScore = 0, screen = 0;   // screen changes whenever the menu does, so late replies are ignored
+const store = {
+  get(key, fallback) { try { return JSON.parse(localStorage.getItem(key)) ?? fallback; } catch { return fallback; } },
+  set(key, value) { try { localStorage.setItem(key, JSON.stringify(value)); } catch {} }
+};
+const ranked = list => list.sort((a, b) => b.score - a.score).slice(0, 10);
+
+async function request(query, options) {
+  const abort = new AbortController(), timer = setTimeout(() => abort.abort(), 8000);
+  try {
+    const reply = await fetch(`${SCORES_URL.replace(/\/+$/, '')}/scores.json${query}`, {...options, signal: abort.signal});
+    if (!reply.ok) throw new Error(`Scores: ${reply.status}`);
+    return await reply.json();
+  } finally { clearTimeout(timer); }
+}
+async function loadScores() {
+  if (!SCORES_URL) return ranked(store.get('drone-forest-scores', []));
+  const found = await request('?orderBy=%22score%22&limitToLast=10') || {};
+  return ranked(Object.entries(found).map(([id, e]) => ({id, name: String(e.name), score: Number(e.score)})));
+}
+async function saveScore(name, score) {
+  if (SCORES_URL) return (await request('', {method: 'POST', body: JSON.stringify({name, score, at: {'.sv': 'timestamp'}})})).name;
+  const id = `${Date.now()}`;
+  store.set('drone-forest-scores', ranked([...store.get('drone-forest-scores', []), {id, name, score}]));
+  return id;
+}
+
+async function showBoard(mine) {
+  const now = screen;
+  $('board').hidden = false;
+  $('scope').textContent = 'Loading…';
+  try {
+    const list = await loadScores();
+    if (now !== screen) return;
+    const row = (rank, e) => {
+      const li = document.createElement('li');
+      if (mine && e.id === mine.id) li.className = 'you';
+      for (const text of [rank, e.name, e.score]) li.append(Object.assign(document.createElement('span'), {textContent: text}));
+      return li;
+    };
+    $('list').replaceChildren(...list.map((e, i) => row(i + 1, e)));
+    if (mine && !list.some(e => e.id === mine.id)) $('list').append(row('-', mine));
+    $('scope').textContent = !list.length ? 'No scores yet. Be the first!' : SCORES_URL ? 'Top 10 of all players' : 'Top 10 on this device';
+  } catch {
+    if (now === screen) $('scope').textContent = "Couldn't load the high scores.";
+  }
+}
+
+function gameOver(score) {
+  finalScore = score;
+  screen++;
+  $('menu').className = 'over';
+  $('menu').scrollTop = 0;
+  $('more').hidden = true;
+  $('save').hidden = false;
+  $('send').disabled = false;
+  $('note').hidden = true;
+  $('list').replaceChildren();
+  $('name').value = store.get('drone-forest-name', '');
+  // Ignore taps for a moment, since the player was just steering
+  $('menu').inert = true;
+  setTimeout(() => { $('menu').inert = false; }, 500);
+  showBoard();
+}
+
+$('save').addEventListener('submit', async e => {
+  e.preventDefault();
+  const name = $('name').value.trim().toUpperCase().slice(0, 10), now = screen, score = finalScore;
+  const say = text => { $('note').textContent = text; $('note').hidden = !text; };
+  if (!name) { say('Type a name first.'); $('name').focus(); return; }
+  $('send').disabled = true;
+  say('Saving…');
+  store.set('drone-forest-name', name);
+  try {
+    const id = await saveScore(name, score);
+    if (now !== screen) return;
+    $('name').blur();
+    scrollTo(0, 0);
+    $('save').hidden = true;
+    say('');
+    screen++;
+    showBoard({id, name, score});
+  } catch {
+    if (now !== screen) return;
+    $('send').disabled = false;
+    say("Couldn't save your score. Try again.");
+  }
+});
+$('more').addEventListener('click', () => {
+  screen++;
+  $('menu').className = 'over';
+  $('more').hidden = $('info').hidden = true;
+  showBoard();
+});
 
 const tankText = () => `${hits} ${hits === 1 ? 'tank' : 'tanks'} hit`;
 
