@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <title>Drone-forest</title>
-<meta name="claude:search" content="A calm first-person stealth flying game. The player glides a drone over the hills of a dark neon forest, threading the gaps under arching branches and brushing through bushes, drifting left and right, braking to hover behind trees, and stalking patrolling tanks to strike their rear before the battery runs out. Arcade high score list. Played by touch or arrow keys.">
+<meta name="claude:search" content="A calm first-person stealth flying game. The player glides a drone over the hills of a dark neon forest, threading the gaps under arching branches and brushing through bushes, drifting left and right, boosting for speed, hiding behind trees, and stalking patrolling tanks to strike their rear before the battery runs out. Arcade high score list. Played by touch or arrow keys.">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <meta name="theme-color" content="#04110f">
 <style>
@@ -59,7 +59,7 @@ button:focus-visible{outline:3px solid #d9fff3;outline-offset:4px}
   <div id="hud"><div id="cell" role="img" aria-label="Battery"><b id="charge"></b></div><div id="hull" role="img" aria-label="Hull"><i></i><i></i><i></i></div></div></div>
 <div id="menu">
   <h1 id="title">Drone-forest</h1>
-  <p id="info">Hold left or right to drift.<br>Hold both to brake and hover.<br>Skim trunks and thread arches for points.<br>Stay hidden, then hit the tank's rear.</p>
+  <p id="info">Hold left or right to drift.<br>Hold both to speed up.<br>Skim trunks and thread arches for points.<br>Stay hidden, then hit the tank's rear.</p>
   <form id="save" hidden>
     <input id="name" maxlength="10" placeholder="YOUR NAME" aria-label="Your name for the high score list" autocomplete="off" autocapitalize="characters" spellcheck="false" enterkeyhint="done">
     <button id="send">Save</button>
@@ -76,7 +76,8 @@ button:focus-visible{outline:3px solid #d9fff3;outline-offset:4px}
 const SCORES_URL = '';
 
 // ---- Easy things to tweak ----
-const CRUISE = 9;                        // forward speed, metres per second
+const CRUISE = 9, BOOST = 18;            // forward speed, normal and boosted, metres per second
+const BOOST_DRAIN = 1.5;                 // boosting uses the battery this much faster
 const STRAFE = 10;                       // top sideways speed
 const GLIDE = 0.1;                       // seconds the drone needs to follow the controls; higher feels heavier
 const TILT = 0.45;                       // how far the view banks (radians)
@@ -119,13 +120,13 @@ const canvas = $('view'), c = canvas.getContext('2d');
 const rand = (a, b) => a + Math.random() * (b - a);
 const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
 
-let w, h, focal;
+let w, h, lens, focal;
 function resize() {
   const dpr = Math.min(devicePixelRatio || 1, 2);
   w = innerWidth; h = innerHeight;
   canvas.width = w * dpr; canvas.height = h * dpr;
   c.setTransform(dpr, 0, 0, dpr, 0, 0);
-  focal = clamp(w * 0.8, h * 0.42, h * 0.9);
+  focal = lens = clamp(w * 0.8, h * 0.42, h * 0.9);
 }
 addEventListener('resize', resize);
 resize();
@@ -195,9 +196,9 @@ const side = t => ((t.x - x + WIDTH / 2) % WIDTH + WIDTH) % WIDTH - WIDTH / 2;
 
 // ---- Controls ----
 const held = new Map();   // pointer id or key -> direction; the latest press wins
-const keyDir = {ArrowLeft: -1, a: -1, A: -1, ArrowRight: 1, d: 1, D: 1, ArrowDown: 0, s: 0, S: 0, ' ': 0};
+const keyDir = {ArrowLeft: -1, a: -1, A: -1, ArrowRight: 1, d: 1, D: 1, ArrowUp: 0, w: 0, W: 0, ' ': 0};
 const bothSides = () => { const v = [...held.values()]; return v.includes(-1) && v.includes(1); };
-const braking = () => bothSides() || [...held.values()].includes(0);
+const boosting = () => bothSides() || [...held.values()].includes(0);
 const steer = () => bothSides() ? 0 : [...held.values()].filter(Boolean).pop() || 0;
 
 addEventListener('keydown', e => {
@@ -231,7 +232,7 @@ function start() {
   combo = 0; alt = ground(0, 0);
   speed = 3; battery = 1; hull = HULL; safeUntil = 0;
   nextTank = 30;
-  if (!store.get('drone-forest-learned', false)) say('Hold both sides to brake', 4);
+  if (!store.get('drone-forest-learned', false)) say('Hold both sides to speed up', 4);
   else pop.until = 0;
   plant(28);
   $('menu').hidden = true;
@@ -463,7 +464,7 @@ function driveTank(t, z, dt) {
   t.seen = inSight(t, z);
   if (t.seen) {
     // Speed and sideways movement give the drone away. It is harder to notice from behind and from afar.
-    const noise = 0.04 + 0.55 * (Math.max(0, speed) / CRUISE) ** 1.5 + 0.1 * Math.abs(vx) / STRAFE;
+    const noise = 0.04 + 0.42 * (Math.max(0, speed) / CRUISE) ** 1.5 + 0.1 * Math.abs(vx) / STRAFE;
     const behind = -side(t) * t.dir < 0 ? 0.5 : 1;
     t.aware += noise * behind * (1.5 - z / SIGHT) * (1 + hits * 0.04) * dt;
   } else t.aware -= 0.2 * dt;
@@ -491,7 +492,7 @@ function driveTank(t, z, dt) {
 function update(dt) {
   time += dt;
   flash = Math.max(0, flash - dt * 2);
-  const flying = state === 'fly', brake = flying && braking();
+  const flying = state === 'fly', boost = flying && boosting();
   // Reacts at once, then builds up to full speed while held. Short taps stay precise.
   const dir = flying ? steer() : 0;
   holding = dir && dir === lastDir ? holding + dt : 0;
@@ -502,8 +503,9 @@ function update(dt) {
   rollV += ((-lean * TILT - roll) * 105 - rollV * (WOBBLE < 1 ? 18 : SETTLE)) * dt;
   roll += rollV * dt;
   vx += (push - vx) * (1 - Math.exp(-dt / GLIDE));
-  const goal = state === 'crash' ? 0 : flying ? (brake ? 0 : CRUISE) : 3;
-  const change = (goal - speed) * (1 - Math.exp(-dt / (brake ? 0.28 : 0.5)));
+  const goal = state === 'crash' ? 0 : flying ? (boost ? BOOST : CRUISE) : 3;
+  // Boost fades slowly, so you can let go of one side and steer while still fast
+  const change = (goal - speed) * (1 - Math.exp(-dt / (speed > goal ? 1.1 : 0.4)));
   speed += change;
   nose += (clamp(change / dt / 18, -1, 1) - nose) * (1 - Math.exp(-dt * 5));
 
@@ -582,7 +584,7 @@ function update(dt) {
     if (flying && tank && tank === rows[rows.length - 1].tank) say(store.get('drone-forest-learned', false) ? 'Tank ahead' : 'Tank ahead. Stay behind the trees', 3);
   }
   if (!flying) return;
-  battery -= dt / BATTERY * (1 + dist / 4000);   // drains faster the longer you fly
+  battery -= dt / BATTERY * (1 + dist / 4000) * (boost ? BOOST_DRAIN : 1);   // drains faster the longer you fly
   if (battery <= 0) { battery = 0; crash('Battery empty.'); }
   $('points').textContent = score;
   $('hits').textContent = !tank ? 'Searching' : tank.alert ? 'Spotted!' : tank.seen ? 'In its sight' : 'Hidden';
@@ -816,6 +818,7 @@ function drawSparks(eye) {
 }
 
 function draw() {
+  focal = lens * (1 - 0.2 * clamp((speed - CRUISE) / (BOOST - CRUISE), 0, 1));   // the view widens with speed
   const R = Math.hypot(w, h);
   // Small hover movements, always on
   const sway = WOBBLE * (Math.sin(time * 1.7) * 0.012 + Math.sin(time * 4.3) * 0.005);
