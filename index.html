@@ -106,6 +106,7 @@ const REAR = {points: 250, charge: 0.6}, MIDDLE = {points: 100, charge: 0.3}; //
 const SIGHT = 60;                        // how far a tank can see
 const FIRE_EVERY = 0.85, FIRE_ANGLE = 15; // seconds between shots, and degrees ahead of the tank, while it hasn't spotted you
 const AIMED_EVERY = 0.4;                 // seconds between aimed shots once it has
+const TRACER = 14;                       // length of the glowing tail, metres
 const FIRE_FAR = 65;                     // tanks fire within this distance
 const BULLET_SPEED = 22;                 // on top of the drone's own speed
 const FIRE_NEAR = 10;                    // too close for the gun to follow
@@ -833,8 +834,8 @@ function drawTank(t, z, eye) {
   if (t.alert) { c.beginPath(); c.arc(-0.12, GUN, 0.14, 0, 7); } else box(-0.1, GUN - 0.07, 0.9, 0.14, 0.04);
   part('#120703');
   if (time - t.fired < 0.09) {
-    c.fillStyle = '#ff5a4d'; c.globalAlpha = alpha * 0.5; c.beginPath(); c.arc(-0.12, GUN, 0.75, 0, 7); c.fill();
-    c.fillStyle = '#fff3d6'; c.globalAlpha = alpha; c.beginPath(); c.arc(-0.12, GUN, 0.32, 0, 7); c.fill();
+    c.fillStyle = '#ff5a4d'; c.globalAlpha = alpha * 0.5; c.beginPath(); c.arc(-0.12, GUN, 1.1, 0, 7); c.fill();
+    c.fillStyle = '#fff3d6'; c.globalAlpha = alpha; c.beginPath(); c.arc(-0.12, GUN, 0.5, 0, 7); c.fill();
   }
   const spin = t.roll / 0.3;
   for (let i = 0; i < 5; i++) {
@@ -856,18 +857,26 @@ function drawTank(t, z, eye) {
   c.beginPath(); c.arc(rx, ry, size * 0.32, 0, 7); c.fillStyle = c.strokeStyle; c.fill();
 }
 
+// Tracer: a white-hot head with a long burning tail
 function drawBullet(b, eye) {
   if (b.z < 0.4) return;
-  const dx = side(b), tail = {z: Math.min(b.z + 5, b.from), from: b.from};
+  const dx = side(b), tail = {...b, z: Math.min(b.z + TRACER, b.from)};
   const s = focal / b.z, s2 = focal / tail.z;
   const tx = dx - b.v * (tail.z - b.z) / (BULLET_SPEED + speed);
-  const hx = dx * s, hy = (eye - bulletY(b)) * s, size = Math.max(2, 0.09 * s);
+  const hx = dx * s, hy = (eye - bulletY(b)) * s, ex = tx * s2, ey = (eye - bulletY(tail)) * s2;
+  const size = clamp(0.14 * s, 3, 20);     // stays visible from afar
   c.lineCap = 'round';
-  for (const [color, a, k] of [['#ff3b30', 0.3, 3.2], ['#ff5a4d', 0.9, 1.5], ['#fff3d6', 1, 0.7]]) {
-    c.globalAlpha = a; c.strokeStyle = color; c.lineWidth = size * k;
-    c.beginPath(); c.moveTo(tx * s2, (eye - bulletY(tail)) * s2); c.lineTo(hx, hy); c.stroke();
+  for (const [rgb, a, k] of [['255 50 30', 0.35, 3.4], ['255 120 30', 0.9, 1.6], ['255 250 200', 1, 0.8]]) {
+    const fade = c.createLinearGradient(hx, hy, ex, ey);
+    fade.addColorStop(0, `rgb(${rgb} / ${a})`); fade.addColorStop(1, `rgb(${rgb} / 0)`);
+    c.globalAlpha = 1; c.strokeStyle = fade; c.lineWidth = size * k;
+    c.beginPath(); c.moveTo(ex, ey); c.lineTo(hx, hy); c.stroke();
   }
   c.lineCap = 'butt';
+  for (const [color, a, k] of [['#ff3b20', 0.22, 3.6], ['#ff8a2a', 0.45, 2], ['#fffbe0', 1, 0.95]]) {
+    c.globalAlpha = a; c.fillStyle = color;
+    c.beginPath(); c.arc(hx, hy, size * k, 0, 7); c.fill();
+  }
 }
 
 // A small propeller plane crossing the sky from right to left, towing a waving banner
