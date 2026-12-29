@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <title>Drone-forest</title>
-<meta name="claude:search" content="A calm first-person stealth flying game. The player glides a drone over the hills of a dark neon forest, threading the gaps under arching branches, hopping over logs and brushing through bushes, tilting the phone to steer, climb and dive, boosting for speed, hiding behind trees, and stalking patrolling tanks to strike their rear before the battery runs out. Arcade high score list. Played by tilting a phone, by touch or with arrow keys.">
+<meta name="claude:search" content="A calm first-person stealth flying game. The player glides a drone over the hills of a dark neon forest, threading the gaps under arching branches, hopping over logs and brushing through bushes, tilting the phone to steer, climb and dive, touching the screen to accelerate, hiding behind trees, and stalking patrolling tanks to strike their rear before the battery runs out. Arcade high score list. Played by tilting a phone, by touch or with arrow keys.">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <meta name="theme-color" content="#04110f">
 <style>
@@ -78,8 +78,10 @@ button:focus-visible{outline:3px solid #d9fff3;outline-offset:4px}
 const SCORES_URL = '';
 
 // ---- Easy things to tweak ----
-const CRUISE = 9, BOOST = 18;            // forward speed, normal and boosted, metres per second
-const BOOST_DRAIN = 1.5;                 // boosting uses the battery this much faster
+const IDLE = 5, TOP = 18;                // slowest and fastest forward speed, metres per second
+const ACCELERATE = 5, SLOW = 4;          // speed gained per second while touching, and lost per second when not
+const CRUISE = 9;                        // a typical speed, used to time and tune the tanks
+const DRAIN = [0.8, 1.5];                // battery use at the slowest and fastest speed
 const STRAFE = 10;                       // top sideways speed
 const GLIDE = 0.1;                       // seconds the drone needs to follow the controls; higher feels heavier
 const TILT = 0.45;                       // how far the view banks (radians)
@@ -204,7 +206,7 @@ function makeRow(z) {
   if (!tank && dist >= nextTank && z > 50) {
     // Enters from one side and drives straight across, crossing the drone's path while still ahead of it
     const dir = Math.random() < 0.5 ? -1 : 1, v = rand(...TANK_SPEED);
-    const at = x + rand(-3, 3) - dir * Math.min(44, v * (z - rand(5, 25)) / CRUISE);
+    const at = x + rand(-3, 3) - dir * Math.min(44, v * (z - rand(5, 25)) / clamp(speed, IDLE, 14));
     tank = row.tank = {x: at, dir, v, roll: 0, aware: 0, alert: false, stealth: true, seen: false, reload: rand(0, FIRE_EVERY), fired: -9};
   }
   return row;
@@ -238,16 +240,16 @@ addEventListener('deviceorientation', e => {
 const tilting = () => mode === 'tilt' && performance.now() - upAt < 1000;
 const soften = (degrees, full) => Math.sign(degrees) * clamp((Math.abs(degrees) - TILT_DEAD) / (full - TILT_DEAD), 0, 1);
 
-// Returns steering and climb, each from -1 to 1, and whether to boost
+// Returns steering and climb, each from -1 to 1, and whether to accelerate: any touch, or the space bar
 function controls() {
   if (tilting()) {
     level ??= {...up};                       // however you hold the phone at the start is level flight
     const pitch = (up.pitch - level.pitch + 540) % 360 - 180;
-    return {dir: soften(up.roll - level.roll, TILT_STEER), climb: soften(pitch, TILT_CLIMB), boost: held.size > 0};
+    return {dir: soften(up.roll - level.roll, TILT_STEER), climb: soften(pitch, TILT_CLIMB), gas: held.size > 0};
   }
   // Keys and touch react at once, then build up to full speed while held, so short taps stay precise
   const both = bothSides(), dir = both ? 0 : [...held.values()].filter(Boolean).pop() || 0;
-  return {dir, ramp: true, climb: [...lifts.values()].filter(Boolean).pop() || 0, boost: both || [...held.values()].includes(0)};
+  return {dir, ramp: true, climb: [...lifts.values()].filter(Boolean).pop() || 0, gas: fingers.size > 0 || [...held.values()].includes(0)};
 }
 
 addEventListener('keydown', e => {
@@ -279,7 +281,7 @@ canvas.addEventListener('pointermove', e => {
 for (const type of ['pointerup', 'pointercancel']) canvas.addEventListener(type, e => {
   held.delete(e.pointerId); lifts.delete(e.pointerId); fingers.delete(e.pointerId);
 });
-addEventListener('blur', () => { held.clear(); lifts.clear(); });
+addEventListener('blur', () => { held.clear(); lifts.clear(); fingers.clear(); });
 addEventListener('contextmenu', e => e.preventDefault());
 $('go').addEventListener('click', () => {
   // iPhones only share the tilt sensor after asking, and only from a tap
@@ -300,8 +302,8 @@ function setMode(next) {
   $('mode').hidden = !canTilt;
   $('mode').textContent = mode === 'tilt' ? 'Tilt controls. Switch to touch' : 'Touch controls. Switch to tilt';
   if (state !== 'menu') return;
-  $('info').innerHTML = (mode === 'tilt' ? 'Tilt your phone to steer, climb and dive.<br>Touch and hold to speed up.'
-    : canTilt ? 'Hold left or right to steer, slide up or down<br>to climb or dive. Hold both to speed up.'
+  $('info').innerHTML = (mode === 'tilt' ? 'Tilt your phone to steer, climb and dive.<br>Touch the screen to speed up.'
+    : canTilt ? 'Touch left or right to steer and speed up.<br>Slide up or down to climb or dive.'
     : 'Arrow keys steer, climb and dive.<br>Hold space to speed up.') + "<br>Skim trunks and thread arches for points.<br>Stay hidden, then hit the tank's rear.";
 }
 
@@ -312,7 +314,7 @@ function start() {
   dist = x = vx = roll = rollV = nose = flash = hits = score = 0;
   combo = 0; alt = ground(0, 0); lift = EYE; vy = 0;
   level = null; startedAt = time;
-  held.clear(); lifts.clear();
+  held.clear(); lifts.clear(); fingers.clear();
   navigator.wakeLock?.request('screen').catch(() => {});   // tilting alone would let the screen go dark
   speed = 3; battery = 1; hull = HULL; safeUntil = 0;
   nextTank = 30;
@@ -572,7 +574,7 @@ function driveTank(t, z, dt) {
 function update(dt) {
   time += dt;
   flash = Math.max(0, flash - dt * 2);
-  const flying = state === 'fly', stick = flying ? controls() : {dir: 0, climb: 0, boost: false}, boost = stick.boost;
+  const flying = state === 'fly', stick = flying ? controls() : {dir: 0, climb: 0, gas: false};
   if (flying && mode === 'tilt' && !tilting() && time - startedAt > 1.5) { setMode('touch'); say('No tilt sensor found. Using touch', 4); }
   const dir = stick.dir;
   holding = dir && dir === lastDir ? holding + dt : 0;
@@ -586,9 +588,10 @@ function update(dt) {
   rollV += ((-lean * TILT - roll) * 105 - rollV * (WOBBLE < 1 ? 18 : SETTLE)) * dt;
   roll += rollV * dt;
   vx += (push - vx) * (1 - Math.exp(-dt / GLIDE));
-  const goal = state === 'crash' ? 0 : flying ? (boost ? BOOST : CRUISE) : 3;
-  // Boost fades slowly, so you can let go of one side and steer while still fast
-  const change = (goal - speed) * (1 - Math.exp(-dt / (speed > goal ? 1.1 : 0.4)));
+  // Speed builds while touching and bleeds off when not. After a knock it recovers quickly to the slowest speed.
+  let change;
+  if (!flying || speed < IDLE) change = ((state === 'crash' ? 0 : flying ? IDLE + 0.5 : 3) - speed) * (1 - Math.exp(-dt / 0.4));
+  else change = clamp(speed + (stick.gas ? ACCELERATE : -SLOW) * dt, IDLE, TOP) - speed;
   speed += change;
   nose += (clamp(change / dt / 18, -1, 1) - nose) * (1 - Math.exp(-dt * 5));
 
@@ -677,7 +680,7 @@ function update(dt) {
     if (flying && tank && tank === rows[rows.length - 1].tank) say(store.get('drone-forest-learned', false) ? 'Tank ahead' : 'Tank ahead. Stay behind the trees', 3);
   }
   if (!flying) return;
-  battery -= dt / BATTERY * (1 + dist / 4000) * (boost ? BOOST_DRAIN : 1);   // drains faster the longer you fly
+  battery -= dt / BATTERY * (1 + dist / 4000) * (DRAIN[0] + (DRAIN[1] - DRAIN[0]) * clamp((speed - IDLE) / (TOP - IDLE), 0, 1));   // drains faster the longer you fly
   if (battery <= 0) { battery = 0; crash('Battery empty.'); }
   $('points').textContent = score;
   $('hits').textContent = !tank ? 'Searching' : tank.alert ? 'Spotted!' : tank.seen ? 'In its sight' : 'Hidden';
@@ -934,7 +937,7 @@ function drawSparks(eye) {
 }
 
 function draw() {
-  focal = lens * (1 - 0.2 * clamp((speed - CRUISE) / (BOOST - CRUISE), 0, 1));   // the view widens with speed
+  focal = lens * (1 - 0.2 * clamp((speed - CRUISE) / (TOP - CRUISE), 0, 1));   // the view widens with speed
   const R = Math.hypot(w, h);
   // Small hover movements, always on
   const sway = WOBBLE * (Math.sin(time * 1.7) * 0.012 + Math.sin(time * 4.3) * 0.005);
