@@ -79,7 +79,6 @@ const SCORES_URL = '';
 const CRUISE = 9;                        // forward speed, metres per second
 const STRAFE = 7;                        // top sideways speed
 const GLIDE = 0.15;                      // seconds the drone needs to follow the controls; higher feels heavier
-const SHAKE = 1;                         // motor vibration when working hard, 0 turns it off
 const TILT = 0.32;                       // how far the view banks (radians)
 const WOBBLE = matchMedia('(prefers-reduced-motion: reduce)').matches ? 0.15 : 1;
 const EYE = 1.7;                         // camera height
@@ -134,7 +133,7 @@ let best = 0;
 try { best = +localStorage.getItem('drone-forest-stalk-best') || 0; } catch {}
 
 // ---- Forest: rows of trees, recycled to the back once passed ----
-let state = 'menu', time = 0, dist = 0, speed = 3, x = 0, vx = 0, roll = 0, rollV = 0, nose = 0, strain = 0;
+let state = 'menu', time = 0, dist = 0, speed = 3, x = 0, vx = 0, roll = 0, rollV = 0, nose = 0;
 let flash = 0, flashColor = '#ff4d9d', crashedAt = 0, safeUntil = 0;
 let rows = [], sparks = [], bullets = [];
 let score = 0, hits = 0, battery = 1, hull = HULL;
@@ -417,7 +416,7 @@ function trick(name, points) {
   say(`${name} +${points * combo}${combo > 1 ? `  (x${combo})` : ''}`, 1.3);
 }
 function rustle(bush) {
-  // Bushes are soft: leaves fly, the drone shakes and slows a little
+  // Bushes are soft: leaves fly, the drone tips and slows a little
   speed *= 0.85;
   rollV += rand(-1.6, 1.6) * WOBBLE;
   navigator.vibrate?.(20);
@@ -493,17 +492,14 @@ function update(dt) {
   flash = Math.max(0, flash - dt * 2);
   const flying = state === 'fly', brake = flying && braking();
   const push = flying ? steer() * STRAFE : 0;
-  // Bank into a turn, then lean back to stop, like a real drone. A loose spring makes it sway.
+  // Bank into a turn, then lean back to stop, like a real drone. A firm spring makes it settle quickly.
   const lean = clamp(0.5 * vx + 0.6 * (push - vx), -1.2 * STRAFE, 1.2 * STRAFE) / STRAFE;
-  rollV += ((-lean * TILT - roll) * 120 - rollV * 8) * dt;
+  rollV += ((-lean * TILT - roll) * 120 - rollV * 17) * dt;
   roll += rollV * dt;
   vx += (push - vx) * (1 - Math.exp(-dt / GLIDE));
   const goal = state === 'crash' ? 0 : flying ? (brake ? 0 : CRUISE) : 3;
   const change = (goal - speed) * (1 - Math.exp(-dt / (brake ? 0.28 : 0.5)));
   speed += change;
-  // The motors rattle the camera while they fight to change direction or speed
-  const work = Math.min(1, Math.abs(push - vx) / STRAFE + Math.abs(goal - speed) / CRUISE * 0.6 + 0.25 * Math.abs(vx) / STRAFE);
-  strain += ((flying ? work : 0) - strain) * (1 - Math.exp(-dt * (work > strain ? 25 : 5)));
   nose += (clamp(change / dt / 18, -1, 1) - nose) * (1 - Math.exp(-dt * 5));
 
   for (const p of sparks) {
@@ -821,14 +817,10 @@ function draw() {
   const bob = WOBBLE * (Math.sin(time * 2.1) * 0.07 + Math.sin(time * 5.3) * 0.02);
   const pitch = WOBBLE * Math.sin(time * 1.3) * h * 0.006 - nose * h * 0.05 * (0.4 + 0.6 * WOBBLE);
   const eye = alt + EYE + bob;
-  const shake = flash * 14 * WOBBLE;
-  const buzz = (0.12 + strain) * SHAKE * WOBBLE * (state === 'fly' ? 1 : 0);
-  const buzzX = buzz * h * 0.0035 * (Math.sin(time * 83) + Math.sin(time * 131 + 1));
-  const buzzY = buzz * h * 0.004 * (Math.sin(time * 97 + 2) + Math.sin(time * 61));
 
   c.save();
-  c.translate(w / 2 + buzzX + rand(-shake, shake), h * 0.5 + pitch + buzzY + rand(-shake, shake));
-  c.rotate(roll + sway + buzz * 0.007 * Math.sin(time * 71));
+  c.translate(w / 2, h * 0.5 + pitch);
+  c.rotate(roll + sway);
 
   // Sky, moon, ground (y = 0 is the horizon)
   let g = c.createLinearGradient(0, -h * 0.6, 0, 0);
