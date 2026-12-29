@@ -47,8 +47,9 @@ const WIDTH = 100;                       // the forest repeats sideways after th
 const TANK_EVERY = 6;                    // a tank after every this many rows of trees
 const TANK_POINTS = 100;                 // flying gives 1 point per metre
 const TANK_HALF = 2.4;                   // half a tank's length
-const FIRE_EVERY = 1.0;                  // seconds between a tank's shots
+const FIRE_EVERY = 0.7;                  // seconds between a tank's shots
 const BULLET_SPEED = 22;                 // on top of the drone's own speed
+const FIRE_ANGLE = 15;                   // degrees the gun turns towards where the tank is heading
 const FIRE_NEAR = 15, FIRE_FAR = 65;     // tanks hold fire outside this range, so ramming is possible
 const GUN = 2.85;                        // height of the machine gun
 const HUES = [160, 160, 172, 186, 290];
@@ -214,7 +215,8 @@ function update(dt) {
     t.reload -= dt;
     if (state !== 'crash' && t.reload <= 0 && z > FIRE_NEAR && z < FIRE_FAR) {
       t.reload = FIRE_EVERY;
-      bullets.push({x: t.x - 0.4 * Math.sign(t.v), z, from: z});
+      const dir = Math.sign(t.v);
+      bullets.push({x: t.x - 0.15 * dir, v: dir * BULLET_SPEED * Math.tan(FIRE_ANGLE * Math.PI / 180), z, from: z});
     }
   }
   if (state === 'crash') return;
@@ -242,6 +244,7 @@ function update(dt) {
   const flew = BULLET_SPEED * dt;
   bullets = bullets.filter(b => {
     b.z -= step + flew;
+    b.x += b.v * dt;
     // Tree trunks stop bullets
     for (const row of rows) for (const t of row.trees) {
       const gap = b.z - row.z - t.z;
@@ -326,11 +329,12 @@ function drawTank(t, z, eye) {
   // Machine gun on the roof, pointing at the drone
   box(-0.47, 2.45, 0.14, 0.3, 0.02); part('#3a1c05');
   box(-0.72, 2.62, 0.64, 0.46, 0.08); part('#3a1c05');
-  c.beginPath(); c.arc(-0.4, GUN, 0.11, 0, 7); part('#120703');
+  box(-0.4, GUN - 0.09, 0.3, 0.18, 0.04); part('#3a1c05');
+  c.beginPath(); c.arc(-0.12, GUN, 0.12, 0, 7); part('#120703');
   const fired = FIRE_EVERY - t.reload;
   if (fired < 0.12 && z > FIRE_NEAR - 3 && z < FIRE_FAR) {
-    c.fillStyle = '#ff5a4d'; c.globalAlpha = alpha * 0.5; c.beginPath(); c.arc(-0.4, GUN, 0.75, 0, 7); c.fill();
-    c.fillStyle = '#fff3d6'; c.globalAlpha = alpha; c.beginPath(); c.arc(-0.4, GUN, 0.32, 0, 7); c.fill();
+    c.fillStyle = '#ff5a4d'; c.globalAlpha = alpha * 0.5; c.beginPath(); c.arc(-0.12, GUN, 0.75, 0, 7); c.fill();
+    c.fillStyle = '#fff3d6'; c.globalAlpha = alpha; c.beginPath(); c.arc(-0.12, GUN, 0.32, 0, 7); c.fill();
   }
   const spin = t.x / 0.3;
   for (let i = 0; i < 5; i++) {
@@ -346,11 +350,12 @@ function drawBullet(b, eye) {
   if (b.z < 0.4) return;
   const dx = side(b), tail = {z: Math.min(b.z + 5, b.from), from: b.from};
   const s = focal / b.z, s2 = focal / tail.z;
+  const tx = dx - b.v * (tail.z - b.z) / (BULLET_SPEED + pace());
   const hx = dx * s, hy = (eye - bulletY(b)) * s, size = Math.max(2, 0.09 * s);
   c.lineCap = 'round';
   for (const [color, a, k] of [['#ff3b30', 0.3, 3.2], ['#ff5a4d', 0.9, 1.5], ['#fff3d6', 1, 0.7]]) {
     c.globalAlpha = a; c.strokeStyle = color; c.lineWidth = size * k;
-    c.beginPath(); c.moveTo(dx * s2, (eye - bulletY(tail)) * s2); c.lineTo(hx, hy); c.stroke();
+    c.beginPath(); c.moveTo(tx * s2, (eye - bulletY(tail)) * s2); c.lineTo(hx, hy); c.stroke();
   }
   c.lineCap = 'butt';
 }
