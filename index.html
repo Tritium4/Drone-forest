@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <title>Drone-forest</title>
-<meta name="claude:search" content="A calm first-person stealth flying game. The player glides a drone over the hills of a dark neon forest, threading the gaps under arching branches and brushing through bushes, drifting left and right, boosting for speed, hiding behind trees, and stalking patrolling tanks to strike their rear before the battery runs out. Arcade high score list. Played by touch or arrow keys.">
+<meta name="claude:search" content="A calm first-person stealth flying game. The player glides a drone over the hills of a dark neon forest, threading the gaps under arching branches, hopping over logs and brushing through bushes, tilting the phone to steer, climb and dive, boosting for speed, hiding behind trees, and stalking patrolling tanks to strike their rear before the battery runs out. Arcade high score list. Played by tilting a phone, by touch or with arrow keys.">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <meta name="theme-color" content="#04110f">
 <style>
@@ -50,6 +50,7 @@ button:focus-visible{outline:3px solid #d9fff3;outline-offset:4px}
 #board li:nth-child(1){color:#ffc46b}
 #board li.you{background:#ff4d9d;color:#1d0716}
 #scope,#note{margin:0 0 10px;font:500 14px/1.4 ui-rounded,system-ui,sans-serif;color:#a9d6c8}
+#mode{min-height:44px;margin-top:12px;padding:0 16px;border:0;background:none;box-shadow:none;color:#a9d6c8;font-size:15px;font-weight:500;text-decoration:underline}
 #more{margin-left:10px;border-color:#2effc3;background:#06382c;color:#d9fff3;box-shadow:none;padding:0 22px}
 </style>
 </head>
@@ -67,6 +68,7 @@ button:focus-visible{outline:3px solid #d9fff3;outline-offset:4px}
   <p id="note" role="status" hidden></p>
   <div id="board" hidden><h2>High scores</h2><p id="scope"></p><ol id="list"></ol></div>
   <button id="go">Fly</button><button id="more">Scores</button>
+  <div><button id="mode" hidden></button></div>
 </div>
 <script>
 {
@@ -83,7 +85,11 @@ const GLIDE = 0.1;                       // seconds the drone needs to follow th
 const TILT = 0.45;                       // how far the view banks (radians)
 const SETTLE = 9;                         // how fast the wobble after a turn dies out; lower wobbles longer
 const WOBBLE = matchMedia('(prefers-reduced-motion: reduce)').matches ? 0.15 : 1;
-const EYE = 1.7;                         // camera height
+const EYE = 1.7;                         // height above the ground when a flight starts
+const CLIMB = 4.5;                       // top speed up and down
+const LOWEST = 0.6, HIGHEST = 5.5;       // height limits above the ground
+const TILT_STEER = 20, TILT_CLIMB = 18;  // degrees of phone tilt for full steering and full climb
+const TILT_DEAD = 1.5;                   // degrees of tilt that are ignored
 const BODY = 0.3;                        // half the drone's width, for collisions
 const FAR = 75, ROW_GAP = 7.5, ROWS = 10; // forest depth and spacing
 const WIDTH = 100;                       // the forest repeats sideways after this distance
@@ -91,6 +97,7 @@ const HULL = 3;                          // knocks the drone survives
 const BATTERY = 85;                      // seconds of flight on a full battery
 const CLOSE_PASS = 0.45, CLOSE_POINTS = 10; // passing a trunk with less room than this gives points
 const ARCH_POINTS = 30, ARCH_CHARGE = 0.04; // flying between a trunk and its hanging branch
+const LOG_POINTS = 20;                   // passing over or under a log
 const COMBO_TIME = 6, COMBO_MAX = 5;     // tricks within this many seconds multiply the points
 const HILLS = 1.8;                       // height of the rolling ground, 0 is flat
 const TANK_HALF = 2.4;                   // half a tank's length
@@ -135,12 +142,13 @@ let best = 0;
 try { best = +localStorage.getItem('drone-forest-stalk-best') || 0; } catch {}
 
 // ---- Forest: rows of trees, recycled to the back once passed ----
-let state = 'menu', time = 0, dist = 0, speed = 3, x = 0, vx = 0, roll = 0, rollV = 0, nose = 0, holding = 0, lastDir = 0;
+let state = 'menu', time = 0, dist = 0, speed = 3, x = 0, vx = 0, roll = 0, rollV = 0, nose = 0, holding = 0, lastDir = 0, startedAt = 0;
 let flash = 0, flashColor = '#ff4d9d', crashedAt = 0, safeUntil = 0;
 let rows = [], sparks = [], bullets = [];
 let score = 0, hits = 0, battery = 1, hull = HULL;
 let tank = null, nextTank = 0;           // one tank at a time
 let land = LANDS[0], rowsLeft = 0;       // the current kind of forest
+let lift = EYE, vy = 0;                  // the drone's height above the ground, and its climb speed
 let alt = 0;                             // ground height under the drone, smoothed
 let combo = 0, comboUntil = 0;
 let pop = {text: '', until: 0};
@@ -157,11 +165,14 @@ function makeTree(kind, tx, z, tz) {
   if (kind === 'spruce') Object.assign(t, {r: 0.16 + size * 0.55, top: 5 + size * 9 + rand(0, 2), leaf: rand(2.7, 3.6), spread: 1.1 + size * 1.6});
   else if (kind === 'birch') Object.assign(t, {r: rand(0.13, 0.24), top: rand(7, 11), leaf: rand(3.8, 5), spread: rand(1.2, 1.8)});
   else Object.assign(t, {r: rand(0.3, 0.55), top: rand(7, 10), leaf: rand(4, 4.8), spread: rand(2.4, 3.4)});
-  // Everything the drone can bump into: the trunk, and the hanging end of an arching limb
-  t.solids = [{dx: 0, r: t.r}];
+  // Everything the drone can bump into: sideways offset, half width, lowest and highest point
+  t.solids = [{name: 'tree', dx: 0, r: t.r, lo: 0, hi: t.top}];
+  if (kind === 'spruce') for (let i = 0, tier = (t.top - t.leaf) / 3; i < 3; i++) {
+    t.solids.push({name: 'branch', dx: 0, r: t.spread * (1 - i * 0.26) * 0.6, lo: t.leaf + i * tier, hi: t.leaf + (i + 1) * tier});
+  } else t.solids.push({name: 'branch', dx: 0, r: t.spread * (kind === 'birch' ? 0.6 : 0.85), lo: t.leaf + 0.2, hi: t.top});
   if (kind === 'arch') {
     t.limb = (Math.random() < 0.5 ? -1 : 1) * (t.r + rand(1.7, 2.5));
-    t.solids.push({dx: t.limb, r: 0.14});
+    t.solids.push({name: 'branch', dx: t.limb, r: 0.14, lo: 0.3, hi: 3.4}, {name: 'branch', dx: t.limb * 0.6, r: Math.abs(t.limb) * 0.4, lo: 3.5, hi: 4.2});
   }
   return t;
 }
@@ -178,7 +189,14 @@ function makeRow(z) {
     return {kind: 'bush', x: bx, z: bz, base: ground(bx, dist + z + bz), r: rand(0.8, 1.7), top: rand(1.7, 2.6),
       hue: LEAFY[Math.floor(Math.random() * LEAFY.length)], look: rand(0, 7)};
   });
-  const row = {z, tank: null, trees, bushes, plants: [...trees, ...bushes].sort((a, b) => b.z - a.z)};
+  // Birch logs lying across two stumps: fly over or under
+  const logs = Array.from({length: Math.random() < 0.35 ? 3 : 0}, () => {
+    const lx = rand(0, WIDTH), lz = rand(-1, 1), half = rand(2.5, 4.5), at = rand(1, 2.4);
+    const stump = {name: 'log', r: 0.16, lo: 0, hi: at};
+    return {kind: 'log', x: lx, z: lz, base: ground(lx, dist + z + lz), half, at, spread: half, look: rand(0, 7),
+      solids: [{name: 'log', dx: 0, r: half, lo: at - 0.2, hi: at + 0.2}, {...stump, dx: half * 0.8}, {...stump, dx: -half * 0.8}]};
+  });
+  const row = {z, tank: null, trees, bushes, hard: [...trees, ...logs], plants: [...trees, ...bushes, ...logs].sort((a, b) => b.z - a.z)};
   if (!tank && dist >= nextTank && z > 50) {
     const dir = Math.random() < 0.5 ? -1 : 1, at = x + rand(-10, 10);
     // face: 1 when it points right, -1 left, in between while turning
@@ -196,14 +214,43 @@ const side = t => ((t.x - x + WIDTH / 2) % WIDTH + WIDTH) % WIDTH - WIDTH / 2;
 
 // ---- Controls ----
 const held = new Map();   // pointer id or key -> direction; the latest press wins
-const keyDir = {ArrowLeft: -1, a: -1, A: -1, ArrowRight: 1, d: 1, D: 1, ArrowUp: 0, w: 0, W: 0, ' ': 0};
+const lifts = new Map();  // key or finger -> climb, 1 up to -1 down
+const keyDir = {ArrowLeft: -1, a: -1, A: -1, ArrowRight: 1, d: 1, D: 1, ' ': 0, Shift: 0};
+const keyLift = {ArrowUp: 1, w: 1, W: 1, ArrowDown: -1, s: -1, S: -1};
 const bothSides = () => { const v = [...held.values()]; return v.includes(-1) && v.includes(1); };
-const boosting = () => bothSides() || [...held.values()].includes(0);
-const steer = () => bothSides() ? 0 : [...held.values()].filter(Boolean).pop() || 0;
+
+// Tilt: where "up" points in the phone's own axes, which works however upright it is held
+let mode = 'touch', allowed = false, up = null, upAt = -1e9, level = null;
+const canTilt = 'DeviceOrientationEvent' in window && matchMedia('(pointer: coarse)').matches;
+addEventListener('deviceorientation', e => {
+  if (e.beta === null || e.gamma === null) return;
+  const b = e.beta * Math.PI / 180, g = e.gamma * Math.PI / 180, turn = (screen.orientation?.angle ?? window.orientation ?? 0) * Math.PI / 180;
+  const ux = -Math.cos(b) * Math.sin(g), uy = Math.sin(b), uz = Math.cos(b) * Math.cos(g);
+  const sx = ux * Math.cos(turn) - uy * Math.sin(turn), sy = ux * Math.sin(turn) + uy * Math.cos(turn);
+  up = {roll: -Math.asin(clamp(sx, -1, 1)) * 180 / Math.PI, pitch: Math.atan2(sy, uz) * 180 / Math.PI};
+  upAt = performance.now();
+});
+const tilting = () => mode === 'tilt' && performance.now() - upAt < 1000;
+const soften = (degrees, full) => Math.sign(degrees) * clamp((Math.abs(degrees) - TILT_DEAD) / (full - TILT_DEAD), 0, 1);
+
+// Returns steering and climb, each from -1 to 1, and whether to boost
+function controls() {
+  if (tilting()) {
+    level ??= {...up};                       // however you hold the phone at the start is level flight
+    const pitch = (up.pitch - level.pitch + 540) % 360 - 180;
+    return {dir: soften(up.roll - level.roll, TILT_STEER), climb: soften(pitch, TILT_CLIMB), boost: held.size > 0};
+  }
+  // Keys and touch react at once, then build up to full speed while held, so short taps stay precise
+  const both = bothSides(), dir = both ? 0 : [...held.values()].filter(Boolean).pop() || 0;
+  return {dir, ramp: true, climb: [...lifts.values()].filter(Boolean).pop() || 0, boost: both || [...held.values()].includes(0)};
+}
 
 addEventListener('keydown', e => {
   if (e.target.closest?.('input, button')) return;   // typing a name, or pressing a focused button
-  if (e.key in keyDir && !(e.key === ' ' && state !== 'fly')) {
+  if (e.key in keyLift) {
+    e.preventDefault();
+    if (!e.repeat) lifts.set(e.code, keyLift[e.key]);
+  } else if (e.key in keyDir && !(e.key === ' ' && state !== 'fly')) {
     e.preventDefault();
     if (!e.repeat) held.set(e.code, keyDir[e.key]);
   } else if ((e.key === ' ' || e.key === 'Enter') && state !== 'fly') {
@@ -211,28 +258,60 @@ addEventListener('keydown', e => {
     if (!e.repeat) start();
   }
 });
-addEventListener('keyup', e => held.delete(e.code));
+addEventListener('keyup', e => { held.delete(e.code); lifts.delete(e.code); });
+const fingers = new Map();   // where each finger landed; sliding up or down from there climbs or dives
 canvas.addEventListener('pointerdown', e => {
+  fingers.set(e.pointerId, e.clientY);
   canvas.setPointerCapture(e.pointerId);
   held.set(e.pointerId, e.clientX < w / 2 ? -1 : 1);
 });
 canvas.addEventListener('pointermove', e => {
-  if (held.has(e.pointerId)) held.set(e.pointerId, e.clientX < w / 2 ? -1 : 1);
+  if (!held.has(e.pointerId)) return;
+  held.set(e.pointerId, e.clientX < w / 2 ? -1 : 1);
+  const slide = fingers.get(e.pointerId) - e.clientY;
+  lifts.set(e.pointerId, Math.sign(slide) * clamp((Math.abs(slide) - 12) / 60, 0, 1));
 });
-for (const type of ['pointerup', 'pointercancel']) canvas.addEventListener(type, e => held.delete(e.pointerId));
-addEventListener('blur', () => held.clear());
+for (const type of ['pointerup', 'pointercancel']) canvas.addEventListener(type, e => {
+  held.delete(e.pointerId); lifts.delete(e.pointerId); fingers.delete(e.pointerId);
+});
+addEventListener('blur', () => { held.clear(); lifts.clear(); });
 addEventListener('contextmenu', e => e.preventDefault());
-$('go').addEventListener('click', start);
+$('go').addEventListener('click', () => {
+  // iPhones only share the tilt sensor after asking, and only from a tap
+  const ask = canTilt && mode === 'tilt' && !allowed && DeviceOrientationEvent.requestPermission;
+  if (!ask) return start();
+  DeviceOrientationEvent.requestPermission().then(answer => { allowed = answer === 'granted'; }, () => {}).then(() => {
+    if (!allowed) setMode('touch');
+    start();
+    if (!allowed) say('Tilt is not allowed. Using touch', 4);
+  });
+});
+$('mode').addEventListener('click', () => {
+  setMode(mode === 'tilt' ? 'touch' : 'tilt');
+  store.set('drone-forest-controls', mode);
+});
+function setMode(next) {
+  mode = next;
+  $('mode').hidden = !canTilt;
+  $('mode').textContent = mode === 'tilt' ? 'Tilt controls. Switch to touch' : 'Touch controls. Switch to tilt';
+  if (state !== 'menu') return;
+  $('info').innerHTML = (mode === 'tilt' ? 'Tilt your phone to steer, climb and dive.<br>Touch and hold to speed up.'
+    : canTilt ? 'Hold left or right to steer, slide up or down<br>to climb or dive. Hold both to speed up.'
+    : 'Arrow keys steer, climb and dive.<br>Hold space to speed up.') + "<br>Skim trunks and thread arches for points.<br>Stay hidden, then hit the tank's rear.";
+}
 
 function start() {
   if (state === 'crash' && time - crashedAt < 0.4) return;
   screen++;
   state = 'fly';
   dist = x = vx = roll = rollV = nose = flash = hits = score = 0;
-  combo = 0; alt = ground(0, 0);
+  combo = 0; alt = ground(0, 0); lift = EYE; vy = 0;
+  level = null; startedAt = time;
+  held.clear(); lifts.clear();
+  navigator.wakeLock?.request('screen').catch(() => {});   // tilting alone would let the screen go dark
   speed = 3; battery = 1; hull = HULL; safeUntil = 0;
   nextTank = 30;
-  if (!store.get('drone-forest-learned', false)) say('Hold both sides to speed up', 4);
+  if (!store.get('drone-forest-learned', false)) say(mode === 'tilt' ? 'Tilt to fly. Touch to speed up' : canTilt ? 'Slide up or down to climb or dive' : 'Up and down keys climb and dive', 4);
   else pop.until = 0;
   plant(28);
   $('menu').hidden = true;
@@ -381,6 +460,9 @@ function knock(cause) {
 }
 function hitTank(row) {
   const t = row.tank, along = -side(t) * t.dir;   // where on the tank: minus is the rear, plus the front
+  // Too high and the drone sails over: the hull is lower than the turret in the middle
+  const over = alt + lift - ground(t.x, dist + row.z - ROW_GAP / 2);
+  if (over > (Math.abs(along) < 1.2 ? 2.65 : 2.05)) return say('Too high');
   if (along > 1) {
     // The front armour throws the drone back
     if (time < safeUntil) return;
@@ -408,6 +490,7 @@ function hitTank(row) {
   nextTank = dist + rand(100, 160);
   // The blast clears the trees the tank was hiding
   row.trees = row.trees.filter(t => Math.abs(side(t)) > 3);
+  row.hard = row.hard.filter(t => Math.abs(side(t)) > 3);
   row.plants = row.plants.filter(t => Math.abs(side(t)) > 3);
 }
 // Precise flying: tricks in quick succession are worth more and more
@@ -426,14 +509,14 @@ function rustle(bush) {
     vz: speed * rand(0.6, 1.1), life: rand(0.4, 1), size: rand(0.03, 0.07), hue: bush.hue + rand(-15, 15)});
 }
 
-// Bullets leave the gun and sink to the drone's height on the way
-const bulletY = b => alt + EYE - 0.1 + (b.top - alt - EYE + 0.1) * clamp(b.z / b.from, 0, 1);
+// Bullets fly from the gun towards the height the drone had when the burst began
+const bulletY = b => b.end + (b.top - b.end) * clamp(b.z / b.from, 0, 1);
 
 // ---- Tank behaviour ----
 // Can the tank see the drone, or is a trunk, a bush or a hill in the way?
 function inSight(t, z) {
   if (z > SIGHT || z < 1) return false;
-  const tx = side(t), eye = alt + EYE, rise = ground(t.x, dist + z) + GUN - eye;
+  const tx = side(t), eye = alt + lift, rise = ground(t.x, dist + z) + GUN - eye;
   for (let d = 4; d < z - 2; d += 4) if (ground(x + tx * d / z, dist + d) > eye + rise * d / z) return false;
   for (const row of rows) {
     if (row.z - 1.5 > z) break;
@@ -464,7 +547,7 @@ function driveTank(t, z, dt) {
   t.seen = inSight(t, z);
   if (t.seen) {
     // Speed and sideways movement give the drone away. It is harder to notice from behind and from afar.
-    const noise = 0.04 + 0.42 * (Math.max(0, speed) / CRUISE) ** 1.5 + 0.1 * Math.abs(vx) / STRAFE;
+    const noise = 0.04 + 0.42 * (Math.max(0, speed) / CRUISE) ** 1.5 + 0.1 * Math.min(1, Math.hypot(vx, vy) / STRAFE);
     const behind = -side(t) * t.dir < 0 ? 0.5 : 1;
     t.aware += noise * behind * (1.5 - z / SIGHT) * (1 + hits * 0.04) * dt;
   } else t.aware -= 0.2 * dt;
@@ -480,24 +563,27 @@ function driveTank(t, z, dt) {
   t.aim -= dt;
   if (t.aim > 0) return;
   const flight = z / (BULLET_SPEED + Math.max(0, speed));
-  if (!t.shots) t.target = -side(t) + vx * flight * 0.4;    // one aim point per burst, so a sidestep works
+  if (!t.shots) { t.target = -side(t) + vx * flight * 0.4; t.height = alt + lift - 0.1; }    // one aim point per burst, so dodging works
   t.shots++;
   t.fired = time;
   t.aim = BURST_GAP;
   if (t.shots >= BURST) { t.shots = 0; t.aim = BURST_PAUSE; }
-  bullets.push({x: t.x, v: (t.target + rand(-0.35, 0.35)) / flight, z, from: z, top: ground(t.x, dist + z) + GUN});
+  bullets.push({x: t.x, v: (t.target + rand(-0.35, 0.35)) / flight, z, from: z, top: ground(t.x, dist + z) + GUN, end: t.height + rand(-0.25, 0.25)});
 }
 
 // ---- Simulation ----
 function update(dt) {
   time += dt;
   flash = Math.max(0, flash - dt * 2);
-  const flying = state === 'fly', boost = flying && boosting();
-  // Reacts at once, then builds up to full speed while held. Short taps stay precise.
-  const dir = flying ? steer() : 0;
+  const flying = state === 'fly', stick = flying ? controls() : {dir: 0, climb: 0, boost: false}, boost = stick.boost;
+  if (flying && mode === 'tilt' && !tilting() && time - startedAt > 1.5) { setMode('touch'); say('No tilt sensor found. Using touch', 4); }
+  const dir = stick.dir;
   holding = dir && dir === lastDir ? holding + dt : 0;
   lastDir = dir;
-  const push = dir * STRAFE * (0.5 + 0.5 * Math.min(1, holding / 0.35));
+  const push = dir * STRAFE * (stick.ramp ? 0.5 + 0.5 * Math.min(1, holding / 0.35) : 1);
+  vy += (stick.climb * CLIMB - vy) * (1 - Math.exp(-dt / GLIDE));
+  if (state !== 'crash') lift += vy * dt;
+  if (lift < LOWEST || lift > HIGHEST) { lift = clamp(lift, LOWEST, HIGHEST); vy = 0; }
   // Bank into a turn. The spring dips slightly past level, then settles.
   const lean = clamp(0.8 * vx + 0.5 * (push - vx), -1.2 * STRAFE, 1.2 * STRAFE) / STRAFE;
   rollV += ((-lean * TILT - roll) * 105 - rollV * (WOBBLE < 1 ? 18 : SETTLE)) * dt;
@@ -531,25 +617,34 @@ function update(dt) {
     }
     for (const bush of row.bushes) {
       const z = row.z + bush.z;
-      if (!bush.hit && z < 0.6 && z > -0.5 && Math.abs(side(bush)) < bush.r) { bush.hit = true; rustle(bush); }
+      if (!bush.hit && z < 0.6 && z > -0.5 && Math.abs(side(bush)) < bush.r && alt + lift < bush.base + bush.top) { bush.hit = true; rustle(bush); }
     }
-    for (const t of row.trees) {
-      const z = row.z + t.z;
+    for (const t of row.hard) {
+      const z = row.z + t.z, y = alt + lift - t.base, half = BODY * 0.7;
       if (z >= 0.6 || z + step <= 0) continue;
       let near = false;
       for (const part of t.solids) {
         const sx = side(t) + part.dx, room = Math.abs(sx) - part.r - BODY;
+        if (y + half < part.lo || y - half > part.hi) continue;
         if (room < 0 && time >= safeUntil) {
-          if (knock(part.dx ? 'Hit a branch.' : 'Hit a tree.')) return;
-          // Bounce off sideways and lose speed
-          const away = sx > 0 ? -1 : 1;
-          x += away * -room; vx = away * 3; speed *= 0.3;
+          if (knock(`Hit a ${part.name}.`)) return;
+          speed *= 0.3;
           t.hit = true;
-        } else if (room > 0 && room < CLOSE_PASS) near = true;
+          if (part.r < 0.8) {                // bounce off sideways
+            const away = sx > 0 ? -1 : 1;
+            x += away * -room; vx = away * 3;
+          } else {                           // wide things push the drone over or under
+            const down = part.lo > 1.2 && y < (part.lo + part.hi) / 2 || part.hi + half > HIGHEST;
+            lift = clamp(t.base - alt + (down ? part.lo - half : part.hi + half), LOWEST, HIGHEST);
+            vy = down ? -2 : 2;
+          }
+        } else if (room > 0 && room < CLOSE_PASS && part.name === 'tree') near = true;
       }
       if (z > 0 || t.hit || time < safeUntil || speed < CRUISE / 3) continue;
       const sx = side(t);
-      if (t.limb && sx * (sx + t.limb) < 0) {
+      if (t.kind === 'log') {
+        if (Math.abs(sx) < t.half && Math.abs(y - t.at) < 1.6) trick(y > t.at ? 'Over the log' : 'Under the log', LOG_POINTS);
+      } else if (t.limb && y < 3.6 && sx * (sx + t.limb) < 0) {
         battery = Math.min(1, battery + ARCH_CHARGE);
         trick('Through the arch', ARCH_POINTS);
       } else if (near) trick('Close pass', CLOSE_POINTS);
@@ -569,7 +664,7 @@ function update(dt) {
         return false;
       }
     }
-    if (flying && b.z <= 0.3 && Math.abs(side(b)) < BODY + 0.1) { shot = true; return false; }
+    if (flying && b.z <= 0.3 && Math.abs(side(b)) < BODY + 0.1 && Math.abs(bulletY(b) - alt - lift) < 0.45) { shot = true; return false; }
     return b.z > 0;
   });
   if (shot && knock('Shot by the tank.')) return;
@@ -623,6 +718,21 @@ function drawPlant(t, z, eye) {
   const y = m => (eye - t.base - m) * s;
   const r = t.r * s;
 
+  if (t.kind === 'log') {
+    const half = t.half * s, thick = 0.22 * s;
+    for (const k of [-0.8, 0.8]) {
+      c.beginPath(); c.rect(px + k * half - 0.17 * s, y(t.at), 0.34 * s, t.at * s);
+      c.globalAlpha = alpha; c.fillStyle = '#0f1c1a'; c.fill(); glow('#9fc4b8', light * 0.8, line);
+    }
+    c.beginPath(); c.roundRect(px - half, y(t.at) - thick, half * 2, thick * 2, thick);
+    c.globalAlpha = alpha; c.fillStyle = '#1b2a2a'; c.fill(); glow('#e6f2ee', light, line);
+    if (z < 40) {
+      c.beginPath();
+      for (let m = -t.half + 0.5; m < t.half - 0.3; m += 0.6) { const q = Math.sin(m * 9 + t.look) * thick * 0.5; c.moveTo(px + m * s, y(t.at) + q); c.lineTo(px + m * s, y(t.at) + q + thick * 0.5); }
+      c.globalAlpha = light * 0.8; c.stroke();
+    }
+    return;
+  }
   if (t.kind === 'bush') {
     alpha *= clamp(z / 3, 0.12, 1);        // see-through up close
     const H = t.top * s;
@@ -823,8 +933,8 @@ function draw() {
   // Small hover movements, always on
   const sway = WOBBLE * (Math.sin(time * 1.7) * 0.012 + Math.sin(time * 4.3) * 0.005);
   const bob = WOBBLE * (Math.sin(time * 2.1) * 0.07 + Math.sin(time * 5.3) * 0.02);
-  const pitch = WOBBLE * Math.sin(time * 1.3) * h * 0.006 - nose * h * 0.05 * (0.4 + 0.6 * WOBBLE);
-  const eye = alt + EYE + bob;
+  const pitch = WOBBLE * Math.sin(time * 1.3) * h * 0.006 + vy / CLIMB * h * 0.035 - nose * h * 0.05 * (0.4 + 0.6 * WOBBLE);
+  const eye = alt + lift + bob;
 
   c.save();
   c.translate(w / 2, h * 0.5 + pitch);
@@ -899,6 +1009,7 @@ function frame(now) {
   draw();
   requestAnimationFrame(frame);
 }
+setMode(canTilt ? store.get('drone-forest-controls', 'tilt') : 'touch');
 plant(6);
 requestAnimationFrame(frame);
 }
