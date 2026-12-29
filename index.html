@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <title>Drone-forest</title>
-<meta name="claude:search" content="A minimal first-person arcade game. The player flies a drone through a dark neon forest, strafing left and right to dodge glowing trees and ram moving tanks that fire tracers while the view tilts and wobbles. Endless runner / dodge game with a points score, played by touch or arrow keys.">
+<meta name="claude:search" content="A minimal first-person arcade game. The player flies a drone through a dark neon forest, strafing left and right to dodge glowing trees and ram moving tanks that fire tracers while the view tilts and wobbles. An airplane tows a banner across the sky. Endless runner / dodge game with a points score, played by touch or arrow keys.">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <meta name="theme-color" content="#04110f">
 <style>
@@ -52,6 +52,7 @@ const BULLET_SPEED = 22;                 // on top of the drone's own speed
 const FIRE_ANGLE = 15;                   // degrees the gun turns towards where the tank is heading
 const FIRE_NEAR = 15, FIRE_FAR = 65;     // tanks hold fire outside this range, so ramming is possible
 const GUN = 2.85;                        // height of the machine gun
+const BANNER = 'Simon hallusinaatio';    // text towed by the airplane
 const HUES = [160, 160, 172, 186, 290];
 
 const $ = id => document.getElementById(id);
@@ -360,6 +361,48 @@ function drawBullet(b, eye) {
   c.lineCap = 'butt';
 }
 
+// A small propeller plane crossing the sky from right to left, towing a waving banner
+function drawPlane() {
+  const u = clamp(w / 390, 0.9, 1.5);                 // size of one drawing unit in pixels
+  c.save();
+  c.font = '700 19px ui-rounded, "SF Pro Rounded", system-ui, sans-serif';
+  const chars = [...BANNER], widths = chars.map(ch => c.measureText(ch).width);
+  const len = widths.reduce((a, b) => a + b, 0) + 28, start = 66;
+  const span = w / u + start + len + 120;
+  c.translate(w / 2 + 60 * u - (time * 38 + span * 0.45) % span * u, -h * 0.29);
+  c.scale(u, u);
+  c.lineJoin = c.lineCap = 'round';
+  const wave = d => Math.sin(d * 0.035 - time * 4) * 4 * WOBBLE * Math.min(1, d / 60);
+  const lines = (color, width) => {
+    c.strokeStyle = color; c.globalAlpha = 0.25; c.lineWidth = width * 4; c.stroke();
+    c.globalAlpha = 1; c.lineWidth = width; c.stroke();
+  };
+
+  // Tow rope and banner cloth
+  c.beginPath(); c.moveTo(24, 0); c.lineTo(start, wave(start) - 14); c.moveTo(24, 0); c.lineTo(start, wave(start) + 14);
+  lines('#9fe8ff', 0.8);
+  c.beginPath();
+  for (let d = start; d <= start + len; d += 6) c.lineTo(d, wave(d) - 15);
+  for (let d = start + len; d >= start; d -= 6) c.lineTo(d, wave(d) + 15);
+  c.closePath();
+  c.fillStyle = '#2a0a1c'; c.fill();
+  lines('#ff4d9d', 1.6);
+  c.fillStyle = '#fff0f7'; c.textBaseline = 'middle'; c.textAlign = 'center';
+  let d = start + 14;
+  chars.forEach((ch, i) => { d += widths[i] / 2; c.fillText(ch, d, wave(d) + 1); d += widths[i] / 2; });
+
+  // Plane, nose to the left
+  c.fillStyle = '#06222c';
+  c.beginPath(); c.moveTo(14, -3); c.lineTo(25, -15); c.lineTo(29, -15); c.lineTo(26, 0); c.closePath(); c.fill(); lines('#5fdcff', 1.5);
+  c.beginPath(); c.moveTo(-24, -1); c.quadraticCurveTo(-23, -7, -12, -7); c.lineTo(4, -7); c.lineTo(27, -2);
+  c.lineTo(27, 1); c.quadraticCurveTo(0, 9, -18, 6); c.quadraticCurveTo(-24, 5, -24, -1); c.closePath(); c.fill(); lines('#5fdcff', 1.5);
+  c.beginPath(); c.moveTo(-11, -7); c.quadraticCurveTo(-7, -14, 0, -13); c.lineTo(6, -7); c.closePath(); c.fill(); lines('#5fdcff', 1.5);
+  c.beginPath(); c.moveTo(-9, 1); c.lineTo(5, 1); c.lineTo(12, 7); c.lineTo(-1, 7); c.closePath(); c.fill(); lines('#5fdcff', 1.5);
+  const prop = 11 * (0.35 + 0.65 * Math.abs(Math.sin(time * 23)));
+  c.beginPath(); c.moveTo(-26, -prop); c.lineTo(-26, prop); lines('#d9fff3', 1.5);
+  c.restore();
+}
+
 function drawSparks(eye) {
   for (const p of sparks) {
     if (p.z < 0.4) continue;
@@ -392,6 +435,8 @@ function draw() {
   for (const [k, a] of [[1.5, 0.07], [1.22, 0.12], [1, 1]]) {
     c.globalAlpha = a; c.beginPath(); c.arc(0, -m * 0.75, m * k, 0, 7); c.fill();
   }
+  c.globalAlpha = 1;
+  drawPlane();
   c.globalAlpha = 1;
   g = c.createLinearGradient(0, 0, 0, h * 0.5);
   g.addColorStop(0, '#0a3b38'); g.addColorStop(0.3, '#05191a'); g.addColorStop(1, '#030d0e');
