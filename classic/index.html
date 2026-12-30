@@ -342,11 +342,15 @@ function update(dt) {
     p.z += (p.vz - (flying ? pace() : 0)) * dt;
   }
   sparks = sparks.filter(p => p.life > 0);
+  let closest = true;   // rows run from near to far, so the first tank still ahead is the closest
   for (const row of rows) {
     const t = row.tank;
     if (!t) continue;
     t.x += t.v * dt;
     const z = row.z - ROW_GAP / 2;
+    // Only the closest tank fires. The next one waits until it is destroyed or passed.
+    if (z <= 0 || !closest) continue;
+    closest = false;
     t.reload -= dt;
     if (state !== 'crash' && t.reload <= 0 && z > FIRE_NEAR && z < FIRE_FAR) {
       t.reload = FIRE_EVERY;
