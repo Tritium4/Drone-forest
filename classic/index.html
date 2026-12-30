@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <title>Drone-forest classic</title>
-<meta name="claude:search" content="A minimal first-person arcade game. The player flies a drone through a dark neon forest, strafing left and right to dodge glowing trees and ram moving tanks that fire tracers while the view tilts and wobbles. An airplane tows a banner across the sky. Endless runner / dodge game with a points score and an arcade high score list, played by touch or arrow keys.">
+<meta name="claude:search" content="A minimal first-person arcade game. The player flies a drone through a dark neon forest, strafing left and right to dodge glowing trees and ram moving tanks and running soldiers that fire tracers while the view tilts and wobbles. An airplane tows a banner across the sky. Endless runner / dodge game with a points score and an arcade high score list, played by touch or arrow keys.">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <meta name="theme-color" content="#04110f">
 <style>
@@ -50,7 +50,7 @@ button:focus-visible{outline:3px solid #d9fff3;outline-offset:4px}
 <div id="score" hidden><span id="points"></span><small id="hits"></small></div>
 <div id="menu">
   <h1 id="title">Drone-forest</h1>
-  <p id="info">Hold the left or right side of the screen,<br>or use the arrow keys.<br>Dodge trees and tracers. Ram the tanks.</p>
+  <p id="info">Hold the left or right side of the screen,<br>or use the arrow keys.<br>Dodge trees and tracers. Ram tanks and soldiers.</p>
   <form id="save" hidden>
     <input id="name" maxlength="10" placeholder="YOUR NAME" aria-label="Your name for the high score list" autocomplete="off" autocapitalize="characters" spellcheck="false" enterkeyhint="done">
     <button id="send">Save</button>
@@ -82,6 +82,12 @@ const FIRE_EVERY = 0.85;                 // seconds between a tank's shots
 const BULLET_SPEED = 22;                 // on top of the drone's own speed
 const FIRE_ANGLE = 15;                   // degrees the gun turns towards where the tank is heading
 const FIRE_NEAR = 15, FIRE_FAR = 65;     // tanks hold fire outside this range, so ramming is possible
+const SQUAD_EVERY = 6, SQUAD_MAX = 3;    // rows between groups of soldiers, and the largest group
+const SOLDIER_POINTS = 50;
+const SOLDIER_HALF = 0.4;                // half a soldier's width
+const SOLDIER_FIRE = [5, 9];             // seconds between one soldier's shots
+const SOLDIER_ANGLE = 8;                 // degrees they aim ahead of themselves
+const RIFLE = 1.35;                      // height of a soldier's rifle
 const GUN = 2.85;                        // height of the machine gun
 // Texts towed by the airplane, a new one each time it crosses the sky
 const BANNERS = ['Simon hallusinaatio', 'Yritä edes', 'Hasta la Victoria', 'Älä keskity tähän'];
@@ -108,10 +114,10 @@ try { best = +localStorage.getItem('neon-forest-best') || 0; } catch {}
 
 // ---- Forest: rows of trees, recycled to the back once passed ----
 let state = 'menu', time = 0, dist = 0, x = 0, vx = 0, roll = 0, rollV = 0, flash = 0, flashColor = '#ff4d9d', crashedAt = 0;
-let rows = [], sparks = [], bullets = [], planted = 0, hits = 0;
+let rows = [], sparks = [], bullets = [], planted = 0, hits = 0, downed = 0;
 
 const pace = () => state === 'fly' ? START_SPEED + (TOP_SPEED - START_SPEED) * (1 - Math.exp(-dist / 900)) : 4;
-const points = () => Math.floor(dist) + hits * TANK_POINTS;
+const points = () => Math.floor(dist) + hits * TANK_POINTS + downed * SOLDIER_POINTS;
 
 function makeRow(z) {
   // Cells shrink with distance flown, but always leave a gap the drone fits through.
@@ -130,10 +136,19 @@ function makeRow(z) {
     };
   });
   const tank = ++planted % TANK_EVERY === 0 ? makeTank(z - ROW_GAP / 2) : null;
-  return {z, tank, trees: trees.sort((a, b) => b.z - a.z)};
+  // Halfway between two tanks
+  const squad = planted % SQUAD_EVERY === SQUAD_EVERY / 2 ? makeSquad(z - ROW_GAP / 2) : [];
+  return {z, tank, squad, trees: trees.sort((a, b) => b.z - a.z)};
 }
 // Tanks drive in the open lane in front of their row, timed to cross the drone's path
 // while still ahead, so their fire is a real threat
+// Soldiers run the same way as the tanks, only slower, in a loose line
+function makeSquad(z) {
+  const v = rand(0.9, 1.8) * (Math.random() < 0.5 ? -1 : 1);
+  const first = x + rand(-3, 3) - v * (z - rand(0, 30)) / pace();
+  return Array.from({length: 1 + Math.floor(Math.random() * SQUAD_MAX)}, (_, i) =>
+    ({v, x: first - Math.sign(v) * i * rand(1.5, 2), step: rand(0, 7), reload: rand(0.5, SOLDIER_FIRE[1]), flash: 0}));
+}
 function makeTank(z) {
   const v = rand(1.8, 4) * (Math.random() < 0.5 ? -1 : 1);
   return {v, reload: rand(0, FIRE_EVERY), x: x + rand(-3, 3) - v * (z - rand(0, 30)) / pace()};
@@ -179,7 +194,7 @@ function start() {
   if (state === 'crash' && time - crashedAt < 0.4) return;
   screen++;
   state = 'fly';
-  dist = x = vx = roll = rollV = flash = hits = 0;
+  dist = x = vx = roll = rollV = flash = hits = downed = 0;
   plant(28);
   $('menu').hidden = true;
   $('name').blur();
@@ -305,8 +320,21 @@ $('more').addEventListener('click', () => {
   showBoard();
 });
 
-const tankText = () => `${hits} ${hits === 1 ? 'tank' : 'tanks'} hit`;
+const tankText = () => `${hits} ${hits === 1 ? 'tank' : 'tanks'}, ${downed} ${downed === 1 ? 'soldier' : 'soldiers'} hit`;
 
+function hitSoldier(row, soldier, speed) {
+  downed++;
+  row.squad = row.squad.filter(other => other !== soldier);
+  flash = 0.25;
+  flashColor = '#ffe45e';
+  rollV += rand(-1.2, 1.2) * WOBBLE;
+  navigator.vibrate?.(30);
+  for (let i = 0; i < 18; i++) {
+    const a = rand(0, 7), v = rand(1, 5);
+    sparks.push({x: x + rand(-0.4, 0.4), y: rand(0.5, 1.8), z: rand(2, 6), vx: Math.cos(a) * v, vy: Math.sin(a) * v + 2,
+      vz: speed * rand(0.7, 1.3), life: rand(0.4, 0.8), size: rand(0.04, 0.11), hue: rand(45, 62)});
+  }
+}
 function hitTank(row, speed) {
   hits++;
   flash = 0.6;
@@ -324,7 +352,7 @@ function hitTank(row, speed) {
 }
 
 // Bullets leave the gun and sink to the drone's height on the way
-const bulletY = b => EYE - 0.1 + (GUN - EYE + 0.1) * clamp(b.z / b.from, 0, 1);
+const bulletY = b => EYE - 0.1 + (b.gun - EYE + 0.1) * clamp(b.z / b.from, 0, 1);
 
 // ---- Simulation ----
 function update(dt) {
@@ -342,6 +370,19 @@ function update(dt) {
     p.z += (p.vz - (flying ? pace() : 0)) * dt;
   }
   sparks = sparks.filter(p => p.life > 0);
+  for (const row of rows) for (const t of row.squad) {
+    t.x += t.v * dt;
+    t.step += dt * (4 + 3 * Math.abs(t.v));
+    t.flash -= dt;
+    t.reload -= dt;
+    const z = row.z - ROW_GAP / 2;
+    if (state !== 'crash' && t.reload <= 0 && z > FIRE_NEAR && z < FIRE_FAR) {
+      t.reload = rand(...SOLDIER_FIRE);
+      t.flash = 0.12;
+      const dir = Math.sign(t.v);
+      bullets.push({x: t.x + 0.6 * dir, v: dir * BULLET_SPEED * Math.tan(SOLDIER_ANGLE * Math.PI / 180), z, from: z, gun: RIFLE});
+    }
+  }
   let closest = true;   // rows run from near to far, so the first tank still ahead is the closest
   for (const row of rows) {
     const t = row.tank;
@@ -355,7 +396,7 @@ function update(dt) {
     if (state !== 'crash' && t.reload <= 0 && z > FIRE_NEAR && z < FIRE_FAR) {
       t.reload = FIRE_EVERY;
       const dir = Math.sign(t.v);
-      bullets.push({x: t.x - 0.15 * dir, v: dir * BULLET_SPEED * Math.tan(FIRE_ANGLE * Math.PI / 180), z, from: z});
+      bullets.push({x: t.x - 0.15 * dir, v: dir * BULLET_SPEED * Math.tan(FIRE_ANGLE * Math.PI / 180), z, from: z, gun: GUN});
     }
   }
   if (state === 'crash') return;
@@ -374,6 +415,10 @@ function update(dt) {
     if (row.tank) {
       const z = row.z - ROW_GAP / 2;
       if (z < 0.6 && z + step > 0 && Math.abs(side(row.tank)) < TANK_HALF + BODY) hitTank(row, speed);
+    }
+    for (const t of row.squad) {
+      const z = row.z - ROW_GAP / 2;
+      if (z < 0.6 && z + step > 0 && Math.abs(side(t)) < SOLDIER_HALF + BODY) hitSoldier(row, t, speed);
     }
     for (const t of row.trees) {
       const z = row.z + t.z;
@@ -447,6 +492,41 @@ function drawTree(t, z, eye) {
 // Side view of a tank, in metres, driving towards +x. Mirrored when it drives left.
 const box = (x, y, w, h, r) => { c.beginPath(); c.roundRect(x, y, w, h, r); };
 const poly = pts => { c.beginPath(); pts.forEach(([x, y]) => c.lineTo(x, y)); c.closePath(); };
+// A running soldier, seen from the side, 1.85 metres tall. Mirrored when running left.
+function drawSoldier(t, z, eye) {
+  if (z < 0.25 || z > FAR) return;
+  const dx = side(t), s = focal / z;
+  if (Math.abs(dx * s) > Math.hypot(w, h) / 2 + 2 * s) return;
+  const alpha = clamp(Math.min((FAR - z) / 14, (WIDTH / 2 - Math.abs(dx)) / 6), 0, 1);
+  const light = alpha * (0.6 + 0.4 * (1 - z / FAR));
+  const line = clamp(s * 0.02, 0.9, 3.5) / s;
+  const part = () => { c.globalAlpha = alpha; c.fillStyle = '#2a2606'; c.fill(); glow(54, light, line); };
+  const limb = (...pts) => {
+    c.beginPath(); pts.forEach(([x, y]) => c.lineTo(x, y));
+    c.globalAlpha = light; c.strokeStyle = 'hsl(54 100% 62%)'; c.lineWidth = 0.13 + line; c.stroke();
+    c.globalAlpha = alpha; c.strokeStyle = '#2a2606'; c.lineWidth = Math.max(0.02, 0.13 - line); c.stroke();
+  };
+  c.save();
+  c.translate(dx * s, (eye - 0.05 * Math.abs(Math.sin(t.step))) * s);
+  c.scale(t.v < 0 ? -s : s, -s);
+  c.lineJoin = c.lineCap = 'round';
+  for (const phase of [Math.PI, 0]) {
+    const a = Math.sin(t.step + phase), lift = Math.max(0, Math.cos(t.step + phase));
+    limb([0, 0.85], [0.12 + a * 0.2, 0.46 + lift * 0.08], [a * 0.36 - 0.04, 0.06 + lift * 0.2]);
+  }
+  poly([[-0.17, 0.82], [-0.13, 1.42], [0.2, 1.46], [0.19, 0.82]]); part();             // body
+  box(-0.34, 0.98, 0.2, 0.4, 0.05); part();                                            // backpack
+  box(0.05, RIFLE - 0.04, 0.8, 0.08, 0.02); part();                                    // rifle
+  limb([0.05, 1.36], [0.2, 1.14], [0.42, RIFLE - 0.04]);                               // arm
+  c.beginPath(); c.arc(0.06, 1.62, 0.13, 0, 7); part();                                // head
+  c.beginPath(); c.arc(0.05, 1.66, 0.19, 0, Math.PI); c.closePath(); part();           // helmet
+  if (t.flash > 0) {
+    c.fillStyle = '#ff5a4d'; c.globalAlpha = alpha * 0.5; c.beginPath(); c.arc(0.9, RIFLE, 0.4, 0, 7); c.fill();
+    c.fillStyle = '#fff3d6'; c.globalAlpha = alpha; c.beginPath(); c.arc(0.9, RIFLE, 0.18, 0, 7); c.fill();
+  }
+  c.lineCap = 'butt';
+  c.restore();
+}
 function drawTank(t, z, eye) {
   if (z < 0.25 || z > FAR) return;
   const dx = side(t), s = focal / z;
@@ -487,7 +567,7 @@ function drawTank(t, z, eye) {
 
 function drawBullet(b, eye) {
   if (b.z < 0.4) return;
-  const dx = side(b), tail = {z: Math.min(b.z + 5, b.from), from: b.from};
+  const dx = side(b), tail = {z: Math.min(b.z + 5, b.from), from: b.from, gun: b.gun};
   const s = focal / b.z, s2 = focal / tail.z;
   const tx = dx - b.v * (tail.z - b.z) / (BULLET_SPEED + pace());
   const hx = dx * s, hy = (eye - bulletY(b)) * s, size = Math.max(2, 0.09 * s);
@@ -591,6 +671,7 @@ function draw() {
     }
     for (const t of row.trees) drawTree(t, row.z + t.z, eye);
     if (row.tank) drawTank(row.tank, row.z - ROW_GAP / 2, eye);
+    for (const t of row.squad) drawSoldier(t, row.z - ROW_GAP / 2, eye);
     for (const b of bullets) if (b.z <= row.z && b.z > row.z - ROW_GAP) drawBullet(b, eye);
   }
   drawSparks(eye);
