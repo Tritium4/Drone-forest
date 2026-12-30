@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <title>Drone-forest classic</title>
-<meta name="claude:search" content="A minimal first-person arcade game. The player flies a drone through a dark neon forest, strafing left and right to dodge glowing trees and ram moving tanks and running soldiers that fire tracers while the view tilts and wobbles. An airplane tows a banner across the sky. Endless runner / dodge game with a points score and an arcade high score list, played by touch or arrow keys.">
+<meta name="claude:search" content="A minimal first-person arcade game. The player flies a drone through a dark neon forest, strafing left and right to dodge glowing trees and ram moving tanks and running soldiers that fire tracers, with a brief shield for emergencies, while the view tilts and wobbles. An airplane tows a banner across the sky. Endless runner / dodge game with a points score and an arcade high score list, played by touch or arrow keys.">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <meta name="theme-color" content="#04110f">
 <style>
@@ -17,6 +17,9 @@ canvas{position:fixed;inset:0;width:100%;height:100%;display:block}
 #score{position:fixed;left:0;right:0;top:max(18px,env(safe-area-inset-top));text-align:center;pointer-events:none;
   font-size:34px;font-variant-numeric:tabular-nums;text-shadow:0 0 14px #2effc3}
 #score small{display:block;font-size:17px;color:#ffc46b;text-shadow:0 0 10px #ff9a1f}
+#shield{width:120px;height:10px;margin:10px auto 0;padding:2px;border:1.5px solid #5fdcff;border-radius:6px;opacity:.6}
+#shield.ready{opacity:1;box-shadow:0 0 12px #5fdcff}
+#charge{display:block;height:100%;width:100%;border-radius:3px;background:#5fdcff}
 #menu{position:fixed;left:0;right:0;bottom:max(9vh,env(safe-area-inset-bottom));padding:0 24px;text-align:center;pointer-events:none}
 #menu[hidden]{display:none}
 h1{margin:0 0 8px;font-size:clamp(34px,9vw,52px);line-height:1.05;font-weight:700;text-shadow:0 0 22px #2effc3}
@@ -47,10 +50,10 @@ button:focus-visible{outline:3px solid #d9fff3;outline-offset:4px}
 </head>
 <body>
 <canvas id="view" aria-label="First-person view from a drone flying through a neon forest"></canvas>
-<div id="score" hidden><span id="points"></span><small id="hits"></small></div>
+<div id="score" hidden><span id="points"></span><small id="hits"></small><div id="shield" role="img" aria-label="Shield"><b id="charge"></b></div></div>
 <div id="menu">
   <h1 id="title">Drone-forest</h1>
-  <p id="info">Hold the left or right side of the screen,<br>or use the arrow keys.<br>Dodge trees and tracers. Ram tanks and soldiers.</p>
+  <p id="info">Hold the left or right side of the screen,<br>or use the arrow keys.<br>Press both at once for a shield.<br>Dodge trees and tracers.<br>Ram tanks and soldiers.</p>
   <form id="save" hidden>
     <input id="name" maxlength="10" placeholder="YOUR NAME" aria-label="Your name for the high score list" autocomplete="off" autocapitalize="characters" spellcheck="false" enterkeyhint="done">
     <button id="send">Save</button>
@@ -75,6 +78,7 @@ const EYE = 1.7;                         // camera height
 const BODY = 0.3;                        // half the drone's width, for collisions
 const FAR = 75, ROW_GAP = 7.5, ROWS = 10; // forest depth and spacing
 const WIDTH = 100;                       // the forest repeats sideways after this distance
+const SHIELD_TIME = 1, SHIELD_WAIT = 5;  // seconds the shield lasts, and then needs to recharge
 const TANK_EVERY = 6;                    // a tank after every this many rows of trees
 const TANK_POINTS = 100;                 // flying gives 1 point per metre
 const TANK_HALF = 2.4;                   // half a tank's length
@@ -115,6 +119,8 @@ try { best = +localStorage.getItem('neon-forest-best') || 0; } catch {}
 // ---- Forest: rows of trees, recycled to the back once passed ----
 let state = 'menu', time = 0, dist = 0, x = 0, vx = 0, roll = 0, rollV = 0, flash = 0, flashColor = '#ff4d9d', crashedAt = 0;
 let rows = [], sparks = [], bullets = [], planted = 0, hits = 0, downed = 0;
+let shieldEnd = 0, shieldReady = 0, wasBoth = false;
+const shielded = () => state === 'fly' && time < shieldEnd;
 
 const pace = () => state === 'fly' ? START_SPEED + (TOP_SPEED - START_SPEED) * (1 - Math.exp(-dist / 900)) : 4;
 const points = () => Math.floor(dist) + hits * TANK_POINTS + downed * SOLDIER_POINTS;
@@ -165,7 +171,8 @@ const side = t => ((t.x - x + WIDTH / 2) % WIDTH + WIDTH) % WIDTH - WIDTH / 2;
 // ---- Controls ----
 const held = new Map();   // pointer id or key -> direction; the latest press wins
 const keyDir = {ArrowLeft: -1, a: -1, A: -1, ArrowRight: 1, d: 1, D: 1};
-const steer = () => [...held.values()].pop() || 0;
+const bothSides = () => { const v = [...held.values()]; return v.includes(-1) && v.includes(1); };
+const steer = () => shielded() && bothSides() ? 0 : [...held.values()].pop() || 0;
 
 addEventListener('keydown', e => {
   if (e.target.closest?.('input, button')) return;   // typing a name, or pressing a focused button
@@ -195,6 +202,7 @@ function start() {
   screen++;
   state = 'fly';
   dist = x = vx = roll = rollV = flash = hits = downed = 0;
+  shieldEnd = shieldReady = 0; wasBoth = false;
   plant(28);
   $('menu').hidden = true;
   $('name').blur();
@@ -359,6 +367,14 @@ function update(dt) {
   time += dt;
   flash = Math.max(0, flash - dt * 2.5);
   const flying = state === 'fly';
+  // Pressing both sides raises the shield, once per press and only when recharged
+  const both = flying && bothSides();
+  if (both && !wasBoth && time >= shieldReady) {
+    shieldEnd = time + SHIELD_TIME;
+    shieldReady = shieldEnd + SHIELD_WAIT;
+    navigator.vibrate?.(30);
+  }
+  wasBoth = both;
   const target = flying ? steer() * STRAFE : 0;
   vx += (target - vx) * (1 - Math.exp(-dt * 5));
   // Strafing left dips the left side, so the world turns clockwise. A loose spring makes it sway.
@@ -408,6 +424,9 @@ function update(dt) {
     dist += step;
     $('points').textContent = points();
     $('hits').textContent = tankText();
+    const charge = shielded() ? (shieldEnd - time) / SHIELD_TIME : clamp(1 - (shieldReady - time) / SHIELD_WAIT, 0, 1);
+    $('charge').style.width = `${charge * 100}%`;
+    $('shield').className = charge === 1 || shielded() ? 'ready' : '';
   }
   for (const row of rows) {
     row.z -= step;
@@ -422,7 +441,7 @@ function update(dt) {
     }
     for (const t of row.trees) {
       const z = row.z + t.z;
-      if (z < 0.6 && z + step > 0 && Math.abs(side(t)) < t.r + BODY) return crash('Hit a tree.');
+      if (z < 0.6 && z + step > 0 && Math.abs(side(t)) < t.r + BODY && !shielded()) return crash('Hit a tree.');
     }
   }
   const flew = BULLET_SPEED * dt;
@@ -438,7 +457,10 @@ function update(dt) {
         return false;
       }
     }
-    if (flying && b.z <= 0.3 && Math.abs(side(b)) < BODY + 0.1) shot = true;
+    if (flying && b.z <= 0.3 && Math.abs(side(b)) < BODY + 0.1) {
+      if (!shielded()) shot = true;
+      else { flash = 0.3; flashColor = '#5fdcff'; return false; }   // the shield soaks it up
+    }
     return b.z > 0;
   });
   if (shot) return crash('Shot down.');
@@ -460,7 +482,8 @@ function drawTree(t, z, eye) {
   const dx = side(t), s = focal / z, px = dx * s;
   const reach = Math.hypot(w, h) / 2 + t.spread * s;
   if (Math.abs(px) > reach) return;
-  const alpha = Math.min(1, (FAR - z) / 14, (WIDTH / 2 - Math.abs(dx)) / 6);
+  const ghost = shielded() ? clamp(z / 8, 0.15, 1) : 1;   // near trees turn see-through behind the shield
+  const alpha = ghost * Math.min(1, (FAR - z) / 14, (WIDTH / 2 - Math.abs(dx)) / 6);
   const near = clamp(1 - z / FAR, 0, 1);
   const light = alpha * (0.2 + 0.8 * near * near);
   const line = clamp(s * 0.022, 0.7, 3.5);
@@ -632,6 +655,26 @@ function drawSparks(eye) {
   }
 }
 
+// An energy bubble around the drone, blinking just before it runs out
+function drawShield() {
+  const left = shieldEnd - time, grow = Math.min(1, (SHIELD_TIME - left) / 0.12);
+  const power = (left < 0.3 && Math.sin(time * 50) < 0 ? 0.45 : 1) * grow;
+  const R = Math.hypot(w, h) / 2;
+  c.save();
+  c.translate(w / 2, h / 2);
+  const g = c.createRadialGradient(0, 0, R * 0.3, 0, 0, R);
+  g.addColorStop(0, 'rgb(95 220 255 / 0.04)'); g.addColorStop(0.6, 'rgb(95 220 255 / 0.16)'); g.addColorStop(1, 'rgb(95 220 255 / 0.6)');
+  c.globalAlpha = power; c.fillStyle = g; c.fillRect(-w / 2, -h / 2, w, h);
+  c.strokeStyle = '#9fe8ff';
+  const rx = w * 0.47 * (1.3 - 0.3 * grow), ry = h * 0.47 * (1.3 - 0.3 * grow);
+  for (const [k, width, a] of [[1, 10, 0.25], [1, 2.5, 0.9], [0.86, 1.2, 0.35]]) {
+    c.globalAlpha = a * power; c.lineWidth = width;
+    c.beginPath(); c.ellipse(0, 0, rx * k, ry * k, 0, 0, 7); c.stroke();
+  }
+  c.restore();
+  c.globalAlpha = 1;
+}
+
 function draw() {
   const R = Math.hypot(w, h);
   // Small hover movements, always on
@@ -678,6 +721,7 @@ function draw() {
   c.restore();
   c.globalAlpha = 1;
 
+  if (shielded()) drawShield();
   if (flash > 0) {
     c.globalAlpha = flash * 0.6; c.fillStyle = flashColor; c.fillRect(0, 0, w, h); c.globalAlpha = 1;
   }
